@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { FaHome, FaUsers, FaClipboardList, FaChartBar, FaSignOutAlt, FaUserCog, FaGlobe, FaTimes, FaArchive, FaMoon, FaSun, FaGavel, FaArrowCircleUp } from 'react-icons/fa';
+import { FaHome, FaUsers, FaClipboardList, FaChartBar, FaSignOutAlt, FaUserCog, FaGlobe, FaTimes, FaArchive, FaMoon, FaSun, FaGavel, FaArrowCircleUp, FaUserCheck } from 'react-icons/fa';
 import { useLanguage } from '@/lib/context/LanguageContext';
 import { useStore } from '@/lib/context/StoreContext';
 import { useTheme } from '@/lib/context/ThemeContext';
@@ -25,6 +25,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     const allMenuItems = [
         { label: t.sidebar.dashboard, href: '/dashboard', icon: FaHome },
         { label: t.sidebar.transactions, href: '/dashboard/transactions', icon: FaChartBar },
+        { label: (t.sidebar as any).attendance || 'Presensi Wajah', href: '/dashboard/attendance', icon: FaUserCheck },
         { label: t.sidebar.members, href: '/dashboard/members', icon: FaUsers },
         { label: t.sidebar.rules, href: '/dashboard/rules', icon: FaUserCog },
         { label: t.sidebar.archive, href: '/dashboard/archive', icon: FaArchive },

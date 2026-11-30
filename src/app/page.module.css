@@ -3,6 +3,7 @@
   background: var(--color-background);
   overflow-x: hidden;
   width: 100%;
+  padding-bottom: calc(76px + env(safe-area-inset-bottom));
 }
 
 /* ─── Navbar ─── */
@@ -119,13 +120,37 @@
   margin-bottom: 1rem;
 }
 
-.mobileMenuBtn {
+.mobileTopActions {
   display: none;
-  background: none;
-  border: none;
+  align-items: center;
+  gap: 0.45rem;
+  margin-left: auto;
+}
+
+.mobileIconBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-subtle);
   color: var(--color-text);
   cursor: pointer;
-  padding: 0.5rem;
+}
+
+.mobileMenuBtn {
+  display: none;
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  color: var(--color-text);
+  cursor: pointer;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
 }
 
 .mobileMenu {
@@ -608,9 +633,12 @@
     display: none;
   }
 
+  .mobileTopActions {
+    display: flex;
+  }
+
   .mobileMenuBtn {
     display: flex;
-    margin-left: auto;
   }
 
   .mobileMenu.active {
@@ -1300,6 +1328,12 @@
 
 /* --- Desktop Restorations --- */
 @media (min-width: 768px) {
+  .navbar {
+    display: flex;
+  }
+  .page {
+    padding-bottom: 0;
+  }
   .hero {
     padding: 8rem 2rem 4rem;
   }

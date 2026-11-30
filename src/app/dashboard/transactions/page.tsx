@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { useDialog } from '@/components/ui/ConfirmDialog';
 import { FaSearch, FaHistory, FaTrash, FaPlus, FaMinus, FaCamera, FaTimes, FaImage, FaSpinner, FaQrcode } from 'react-icons/fa';
+import { ScanFace } from 'lucide-react';
 import { Member, Rule } from '@/lib/store';
 import styles from './page.module.css';
 
@@ -570,8 +571,17 @@ export default function TransactionsPage() {
                             onClick={() => setIsScannerOpen(true)}
                             title="Pindai Kartu Anggota (QR Code)"
                         >
-                            <FaQrcode size={18} />
+                            <FaQrcode size={16} />
+                            <span className={styles.scanBtnLabel}>QR</span>
                         </button>
+                        <Link
+                            href="/dashboard/attendance"
+                            className={styles.qrScanBtn}
+                            title="Presensi Deteksi Wajah"
+                        >
+                            <ScanFace size={16} />
+                            <span className={styles.scanBtnLabel}>Wajah</span>
+                        </Link>
                     </div>
                 </div>
                 <div className={styles.panelContent}>

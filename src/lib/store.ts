@@ -20,6 +20,7 @@ export interface Member {
   birthDate: string; // Add birthDate field
   totalPoints: number;
   adminId: string;
+  faceDescriptor?: number[]; // 128-d face embedding vector
 }
 
 export interface Rule {

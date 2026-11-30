@@ -17,9 +17,14 @@ CREATE TABLE IF NOT EXISTS public.members (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   division TEXT,
+  "birthDate" TEXT,
   "totalPoints" INTEGER DEFAULT 0,
-  "adminId" TEXT
+  "adminId" TEXT,
+  "faceDescriptor" JSONB
 );
+
+-- Migration if table already exists:
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS "faceDescriptor" JSONB;
 
 -- 3. Rules
 CREATE TABLE IF NOT EXISTS public.rules (

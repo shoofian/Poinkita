@@ -33,7 +33,9 @@ import {
     Image as ImageIcon,
     Camera,
     Loader2,
-    X
+    X,
+    ScanFace,
+    PlusCircle
 } from 'lucide-react';
 
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
@@ -112,6 +114,7 @@ export default function DashboardPage() {
     };
 
     const pendingAppeals = (appeals || []).filter(a => a.status === 'PENDING');
+    const enrolledFaceCount = members.filter(m => Array.isArray(m.faceDescriptor) && m.faceDescriptor.length === 128).length;
 
     const totalPoints = members.reduce((acc, m) => acc + m.totalPoints, 0);
     const topPerformer = members.length > 0
@@ -244,9 +247,22 @@ export default function DashboardPage() {
 
     return (
         <div className={styles.container}>
-            <div className={styles.header}>
-                <h1 className={styles.pageTitle}>{t.dashboard.overview}</h1>
-                <p className={styles.pageSubtitle}>{t.dashboard.subtitle}</p>
+            <div className={styles.headerRow}>
+                <div className={styles.header}>
+                    <h1 className={styles.pageTitle}>{t.dashboard.overview}</h1>
+                    <p className={styles.pageSubtitle}>{t.dashboard.subtitle}</p>
+                </div>
+                <div className={styles.quickActions}>
+                    <Link href="/dashboard/transactions" className={styles.quickActionBtn}>
+                        <PlusCircle size={16} /> Catat Poin
+                    </Link>
+                    <Link href="/dashboard/attendance" className={styles.quickActionBtnPrimary}>
+                        <ScanFace size={16} /> Presensi Wajah
+                    </Link>
+                    <Link href="/dashboard/members" className={styles.quickActionBtn}>
+                        <Users size={16} /> Anggota
+                    </Link>
+                </div>
             </div>
 
             <div className={styles.bentoGrid}>
@@ -258,7 +274,7 @@ export default function DashboardPage() {
                                 <Users size={24} />
                             </div>
                             <span className={`${styles.statTrend} ${styles.trendUp}`}>
-                                <TrendingUp size={14} /> +2%
+                                <ScanFace size={14} /> {enrolledFaceCount} Wajah
                             </span>
                         </div>
                         <div className={styles.statMeta}>
@@ -290,7 +306,7 @@ export default function DashboardPage() {
                 {/* Alert: Members with Warnings */}
                 {membersWithWarnings.length > 0 && (
                     <div className={`${styles.bentoItem} ${styles.span12}`}>
-                        <div className={styles.chartCard} style={{ borderLeft: '4px solid var(--color-danger)', background: 'var(--color-danger-light)', opacity: 0.9 }}>
+                        <div className={styles.chartCard} style={{ borderLeft: '4px solid var(--color-danger)', background: 'var(--color-danger-light)' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
                                 <div style={{ padding: '0.5rem', borderRadius: '50%', background: 'var(--color-white)', color: 'var(--color-danger)' }}>
                                     <AlertTriangle size={24} />

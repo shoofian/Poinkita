@@ -11,6 +11,9 @@ import { useLanguage } from '@/lib/context/LanguageContext';
 import { useDialog } from '@/components/ui/ConfirmDialog';
 import { Member, Rule, AuditLog } from '@/lib/store';
 import { FaPlus, FaSearch, FaTrash, FaEdit, FaClipboardList, FaFileExcel, FaDownload, FaSort, FaSortUp, FaSortDown, FaExclamationTriangle, FaArchive, FaEllipsisV, FaFileWord, FaQrcode } from 'react-icons/fa';
+import { ScanFace } from 'lucide-react';
+import { FaceEnrollModal } from '@/components/face/FaceEnrollModal';
+import styles from './page.module.css';
 import * as XLSX from 'xlsx';
 import clsx from 'clsx';
 
@@ -20,6 +23,7 @@ export default function MembersPage() {
     const { confirm, alert } = useDialog();
     const [searchTerm, setSearchTerm] = useState('');
     const [divisionFilter, setDivisionFilter] = useState('');
+    const [faceFilter, setFaceFilter] = useState<'ALL' | 'ENROLLED' | 'UNENROLLED'>('ALL');
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [newMember, setNewMember] = useState({ id: '', name: '', division: '', birthDate: '', initialPoints: '' });
     const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -63,6 +67,18 @@ export default function MembersPage() {
     // QR Code modal state
     const [qrMember, setQrMember] = useState<Member | null>(null);
     const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+
+    // Face Enrollment modal state
+    const [faceEnrollMember, setFaceEnrollMember] = useState<Member | null>(null);
+
+    const handleSaveFaceDescriptor = (memberId: string, descriptor: number[] | undefined) => {
+        updateMembers([memberId], { faceDescriptor: descriptor });
+        alert({
+            title: t.common.success,
+            message: descriptor ? 'Data wajah anggota berhasil disimpan.' : 'Data wajah anggota telah dihapus.',
+            variant: 'success'
+        });
+    };
 
     const handleOpenQR = (member: Member) => {
         setQrMember(member);
@@ -361,12 +377,19 @@ export default function MembersPage() {
             m.id.toLowerCase().includes(search) ||
             m.division.toLowerCase().includes(search);
         const matchesDivision = divisionFilter === '' || m.division === divisionFilter;
-        return matchesSearch && matchesDivision;
+        const hasFace = Array.isArray(m.faceDescriptor) && m.faceDescriptor.length === 128;
+        const matchesFace =
+            faceFilter === 'ALL' ||
+            (faceFilter === 'ENROLLED' && hasFace) ||
+            (faceFilter === 'UNENROLLED' && !hasFace);
+        return matchesSearch && matchesDivision && matchesFace;
     }).sort((a, b) => {
         if (!sortConfig) return 0;
         const { key, direction } = sortConfig;
-        if (a[key] < b[key]) return direction === 'asc' ? -1 : 1;
-        if (a[key] > b[key]) return direction === 'asc' ? 1 : -1;
+        const valA = a[key] ?? '';
+        const valB = b[key] ?? '';
+        if (valA < valB) return direction === 'asc' ? -1 : 1;
+        if (valA > valB) return direction === 'asc' ? 1 : -1;
         return 0;
     });
 
@@ -1205,7 +1228,7 @@ export default function MembersPage() {
                                     border: '1px solid var(--color-border)',
                                     background: 'var(--color-bg-subtle)',
                                     fontSize: '0.875rem',
-                                    minWidth: '160px',
+                                    minWidth: '150px',
                                     outline: 'none',
                                     color: 'var(--color-text)'
                                 }}
@@ -1214,6 +1237,28 @@ export default function MembersPage() {
                                 {Array.from(new Set(members.map(m => m.division))).sort().map(div => (
                                     <option key={div} value={div}>{div}</option>
                                 ))}
+                            </select>
+
+                            <select
+                                value={faceFilter}
+                                onChange={(e) => {
+                                    setFaceFilter(e.target.value as 'ALL' | 'ENROLLED' | 'UNENROLLED');
+                                    setCurrentPage(1);
+                                }}
+                                style={{
+                                    padding: '0.625rem 1rem',
+                                    borderRadius: 'var(--radius-md)',
+                                    border: '1px solid var(--color-border)',
+                                    background: 'var(--color-bg-subtle)',
+                                    fontSize: '0.875rem',
+                                    minWidth: '160px',
+                                    outline: 'none',
+                                    color: 'var(--color-text)'
+                                }}
+                            >
+                                <option value="ALL">Semua Status Wajah</option>
+                                <option value="ENROLLED">Wajah Terdaftar</option>
+                                <option value="UNENROLLED">Belum Daftar Wajah</option>
                             </select>
 
                             {isAdmin && selectedIds.length > 0 && (
@@ -1259,6 +1304,102 @@ export default function MembersPage() {
 
             <Card>
                 <CardContent>
+                    {/* Mobile Card View */}
+                    <div className={styles.mobileCardList}>
+                        {paginatedMembers.length > 0 && (
+                            <div className={styles.mobileSelectAllRow}>
+                                <label className={styles.mobileSelectAllLabel}>
+                                    <input
+                                        type="checkbox"
+                                        checked={selectedIds.length === paginatedMembers.length && paginatedMembers.length > 0}
+                                        onChange={toggleSelectAll}
+                                    />
+                                    Pilih Semua ({paginatedMembers.length})
+                                </label>
+                                <span>{filteredMembers.length} anggota</span>
+                            </div>
+                        )}
+                        {paginatedMembers.length === 0 ? (
+                            <div className={styles.emptyState}>
+                                {t.transactions?.noMembersFound || 'Tidak ada anggota ditemukan.'}
+                            </div>
+                        ) : (
+                            paginatedMembers.map((member, index) => {
+                                const hasFace = Array.isArray(member.faceDescriptor) && member.faceDescriptor.length === 128;
+                                const hasWarning = warningRules.some(w => member.totalPoints <= w.threshold);
+                                return (
+                                    <div key={`card-${member.id}-${index}`} className={styles.memberCard}>
+                                        <div className={styles.memberCardTop}>
+                                            <input
+                                                type="checkbox"
+                                                className={styles.memberCheckbox}
+                                                checked={selectedIds.includes(member.id)}
+                                                onChange={() => toggleSelect(member.id)}
+                                            />
+                                            <div className={styles.memberAvatar}>
+                                                {member.name.charAt(0).toUpperCase()}
+                                            </div>
+                                            <div className={styles.memberCardInfo}>
+                                                <div className={styles.memberNameRow}>
+                                                    <button
+                                                        type="button"
+                                                        className={styles.memberNameBtn}
+                                                        onClick={() => handleViewHistory(member)}
+                                                    >
+                                                        {member.name}
+                                                    </button>
+                                                    {hasFace && (
+                                                        <span className={styles.faceBadge}>
+                                                            <ScanFace size={11} /> Wajah
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className={styles.memberMeta}>
+                                                    {member.division} • {member.id}
+                                                </div>
+                                            </div>
+                                            <span className={`${styles.pointsPill} ${member.totalPoints >= 0 ? styles.pointsPositive : styles.pointsNegative}`}>
+                                                {member.totalPoints}
+                                                {hasWarning && <FaExclamationTriangle size={12} color="#ef4444" />}
+                                            </span>
+                                        </div>
+
+                                        {isAdmin && (
+                                            <div className={styles.memberCardActions}>
+                                                <button type="button" className={styles.cardActionBtn} onClick={() => handleViewHistory(member)}>
+                                                    <FaClipboardList size={12} /> Riwayat
+                                                </button>
+                                                <button type="button" className={styles.cardActionBtn} onClick={() => handleOpenQR(member)}>
+                                                    <FaQrcode size={12} /> QR
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={`${styles.cardActionBtn} ${hasFace ? styles.cardActionEnrolled : ''}`}
+                                                    onClick={() => setFaceEnrollMember(member)}
+                                                >
+                                                    <ScanFace size={13} /> {hasFace ? 'Wajah ✓' : 'Daftar Wajah'}
+                                                </button>
+                                                <button type="button" className={styles.cardActionBtn} onClick={() => handleOpenEdit(member)}>
+                                                    <FaEdit size={12} /> Ubah
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={`${styles.cardActionBtn} ${styles.cardActionDanger}`}
+                                                    onClick={() => handleDelete(member.id)}
+                                                    aria-label="Hapus anggota"
+                                                >
+                                                    <FaTrash size={12} />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+
+                    {/* Desktop Table View */}
+                    <div className={styles.desktopTableWrap}>
                     <Table>
                         <TableHeader>
                             <TableRow>
@@ -1311,20 +1452,40 @@ export default function MembersPage() {
                                     </TableCell>
                                     <TableCell className="font-medium">{member.id}</TableCell>
                                     <TableCell>
-                                        <span
-                                            onClick={() => handleViewHistory(member)}
-                                            style={{
-                                                cursor: 'pointer',
-                                                color: 'var(--color-primary)',
-                                                fontWeight: 600,
-                                                textDecoration: 'underline',
-                                                textUnderlineOffset: '2px'
-                                            }}
-                                            onMouseOver={(e) => e.currentTarget.style.color = 'var(--color-primary-dark)'}
-                                            onMouseOut={(e) => e.currentTarget.style.color = 'var(--color-primary)'}
-                                        >
-                                            {member.name}
-                                        </span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                            <span
+                                                onClick={() => handleViewHistory(member)}
+                                                style={{
+                                                    cursor: 'pointer',
+                                                    color: 'var(--color-primary)',
+                                                    fontWeight: 600,
+                                                    textDecoration: 'underline',
+                                                    textUnderlineOffset: '2px'
+                                                }}
+                                                onMouseOver={(e) => e.currentTarget.style.color = 'var(--color-primary-dark)'}
+                                                onMouseOut={(e) => e.currentTarget.style.color = 'var(--color-primary)'}
+                                            >
+                                                {member.name}
+                                            </span>
+                                            {Array.isArray(member.faceDescriptor) && member.faceDescriptor.length === 128 && (
+                                                <span
+                                                    title="Wajah Terdaftar untuk Presensi"
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.2rem',
+                                                        fontSize: '0.7rem',
+                                                        fontWeight: 600,
+                                                        padding: '0.125rem 0.45rem',
+                                                        borderRadius: '9999px',
+                                                        background: 'var(--color-success-bg)',
+                                                        color: 'var(--color-success)'
+                                                    }}
+                                                >
+                                                    <ScanFace size={12} /> Wajah
+                                                </span>
+                                            )}
+                                        </div>
                                     </TableCell>
                                     <TableCell>{member.division}</TableCell>
                                     <TableCell>{member.birthDate}</TableCell>
@@ -1348,6 +1509,14 @@ export default function MembersPage() {
                                                 <Button variant="ghost" onClick={() => handleOpenQR(member)} title="Lihat QR Code">
                                                     <FaQrcode />
                                                 </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    onClick={() => setFaceEnrollMember(member)}
+                                                    title="Daftarkan / Ubah Wajah"
+                                                    style={Array.isArray(member.faceDescriptor) && member.faceDescriptor.length === 128 ? { color: 'var(--color-success)' } : undefined}
+                                                >
+                                                    <ScanFace size={16} />
+                                                </Button>
                                                 <Button variant="ghost" onClick={() => handleOpenEdit(member)}>
                                                     <FaEdit />
                                                 </Button>
@@ -1361,6 +1530,7 @@ export default function MembersPage() {
                             ))}
                         </TableBody>
                     </Table>
+                    </div>
 
                     {/* Pagination Controls */}
                     <div className="flex items-center justify-between mt-6 pt-4 border-t" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid var(--color-border)', flexWrap: 'wrap', gap: '1rem' }}>
@@ -1861,6 +2031,14 @@ export default function MembersPage() {
                     </div>
                 )}
             </Modal>
+
+            {/* Face Enrollment Modal */}
+            <FaceEnrollModal
+                isOpen={!!faceEnrollMember}
+                member={faceEnrollMember}
+                onClose={() => setFaceEnrollMember(null)}
+                onSave={handleSaveFaceDescriptor}
+            />
         </div>
     );
 }

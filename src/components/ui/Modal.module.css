@@ -1,7 +1,7 @@
 .overlay {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.4);
+    background: rgba(15, 23, 42, 0.5);
     backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
@@ -15,53 +15,56 @@
     border-radius: var(--radius-2xl);
     box-shadow:
         0 0 0 1px rgba(0, 0, 0, 0.05),
-        0 20px 25px -5px rgba(0, 0, 0, 0.1),
-        0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        0 20px 25px -5px rgba(0, 0, 0, 0.14),
+        0 10px 10px -5px rgba(0, 0, 0, 0.05);
     width: 100%;
     max-width: 30rem;
     max-height: 90vh;
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    border: 1px solid rgba(255, 255, 255, 0.8);
+    border: 1px solid var(--color-border);
+}
+
+.sheetHandle {
+    display: none;
 }
 
 .header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--spacing-6) var(--spacing-8);
+    gap: var(--spacing-3);
+    padding: var(--spacing-5) var(--spacing-6);
     border-bottom: 1px solid var(--color-border);
 }
 
 .title {
-    font-size: 1.25rem;
+    font-size: 1.15rem;
     font-weight: 700;
-    color: var(--color-gray-900);
+    color: var(--color-text-main);
     letter-spacing: -0.01em;
+    margin: 0;
 }
 
 .closeButton {
-    background: none;
-    border: none;
-    color: var(--color-gray-400);
+    background: var(--color-bg-subtle);
+    border: 1px solid var(--color-border);
+    color: var(--color-text-muted);
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     border-radius: var(--radius-full);
     transition: all var(--transition);
-    position: absolute;
-    top: var(--spacing-4);
-    right: var(--spacing-4);
-    z-index: 10;
+    flex-shrink: 0;
 }
 
 .closeButton:hover {
-    background: var(--color-gray-100);
-    color: var(--color-gray-900);
+    background: var(--color-bg-hover);
+    color: var(--color-text-main);
 }
 
 .content {
@@ -70,37 +73,51 @@
 }
 
 .footer {
-    padding: var(--spacing-6) var(--spacing-8);
+    padding: var(--spacing-4) var(--spacing-6);
     border-top: 1px solid var(--color-border);
     display: flex;
     gap: var(--spacing-3);
     justify-content: flex-end;
-    background: var(--color-gray-50);
+    background: var(--color-bg-subtle);
     flex-wrap: wrap;
 }
 
-/* ─── Mobile Responsive ─── */
-@media (max-width: 640px) {
+/* ─── Mobile Bottom Sheet ─── */
+@media (max-width: 768px) {
     .overlay {
-        padding: var(--spacing-4);
-        align-items: center;
+        padding: 0;
+        align-items: flex-end;
     }
 
     .modal {
         max-width: 100%;
-        border-radius: var(--radius-2xl);
-        max-height: 90vh;
+        border-radius: 22px 22px 0 0;
+        max-height: 92vh;
+        margin: 0;
+        border-bottom: none;
+        box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.18);
+    }
+
+    .sheetHandle {
+        display: block;
+        width: 40px;
+        height: 4px;
+        border-radius: 9999px;
+        background: var(--color-gray-300);
+        margin: 10px auto 2px;
+        flex-shrink: 0;
     }
 
     .header {
-        padding: var(--spacing-4) var(--spacing-5);
+        padding: var(--spacing-3) var(--spacing-5) var(--spacing-4);
     }
 
     .title {
-        font-size: 1.1rem;
+        font-size: 1.05rem;
     }
 
     .footer {
         padding: var(--spacing-4) var(--spacing-5);
+        padding-bottom: calc(var(--spacing-4) + env(safe-area-inset-bottom));
     }
 }

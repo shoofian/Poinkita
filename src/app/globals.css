@@ -28,13 +28,11 @@ body {
   height: 4px;
 }
 
-/* Ensure touch-friendly tap targets */
-button,
-a,
-input,
+/* Ensure touch-friendly form controls on mobile without stretching inline links/icon buttons */
+input:not([type='checkbox']):not([type='radio']),
 select,
 textarea {
-  min-height: 48px;
+  min-height: 44px;
 }
 
 @media (min-width: 768px) {
@@ -42,13 +40,11 @@ textarea {
     width: 10px;
     height: 10px;
   }
-  
-  button,
-  a,
-  input,
+
+  input:not([type='checkbox']):not([type='radio']),
   select,
   textarea {
-    min-height: 36px; /* Reset for desktop */
+    min-height: 38px;
   }
 }
 

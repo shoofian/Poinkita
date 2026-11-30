@@ -22,6 +22,11 @@ function validateMembers(members: any[]): string | null {
         if (!isNonEmptyString(m.id) || !isNonEmptyString(m.name) || !isNonEmptyString(m.division) || !isNonEmptyString(m.birthDate) || !isNumber(m.totalPoints) || !isNonEmptyString(m.adminId)) {
             return 'Invalid member object';
         }
+        if (m.faceDescriptor !== undefined && m.faceDescriptor !== null) {
+            if (!Array.isArray(m.faceDescriptor) || !m.faceDescriptor.every((n: any) => typeof n === 'number' && !Number.isNaN(n))) {
+                return 'Invalid member faceDescriptor';
+            }
+        }
     }
     return null;
 }
@@ -160,8 +165,8 @@ export async function POST(req: Request) {
             appeals: body.appeals || currentData.appeals || [],
         };
 
-        await saveStoreData(newData);
-        return NextResponse.json({ success: true });
+        const result = await saveStoreData(newData);
+        return NextResponse.json({ success: true, ...result });
     } catch (error) {
         console.error(error);
         return NextResponse.json({ error: 'Failed to save data' }, { status: 500 });

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.95.3",
+    "@vladmandic/face-api": "^1.7.15",
     "browser-image-compression": "^2.0.2",
     "clsx": "^2.1.1",
     "docx": "^9.5.3",

@@ -47,9 +47,10 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
                         exit={{ opacity: 0, scale: 0.95, y: 20 }}
                         transition={{ type: 'spring', damping: 25, stiffness: 300 }}
                     >
+                        <div className={styles.sheetHandle} aria-hidden="true" />
                         <div className={styles.header}>
                             <h3 className={styles.title}>{title}</h3>
-                            <button className={styles.closeButton} onClick={onClose}>
+                            <button className={styles.closeButton} onClick={onClose} aria-label="Tutup">
                                 <X size={20} />
                             </button>
                         </div>

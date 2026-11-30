@@ -133,10 +133,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
                 dataToUse.users = migratedUsers;
 
-                // Migration: give old members a default birthDate
+                // Migration: give old members a default birthDate & preserve local faceDescriptor if DB column is not yet migrated
+                const localMembersList: Member[] = storedMembers ? JSON.parse(storedMembers) : [];
+                const localFaceMap = new Map<string, number[]>();
+                if (Array.isArray(localMembersList)) {
+                    localMembersList.forEach(lm => {
+                        if (lm && Array.isArray(lm.faceDescriptor) && lm.faceDescriptor.length > 0) {
+                            localFaceMap.set(lm.id, lm.faceDescriptor);
+                        }
+                    });
+                }
+
                 const migratedMembers = (dataToUse.members || []).map((m: Member) => {
-                    if (m.birthDate) return m;
-                    return { ...m, birthDate: '2000-01-01' };
+                    const withBirthDate = m.birthDate ? m : { ...m, birthDate: '2000-01-01' };
+                    if (!withBirthDate.faceDescriptor && localFaceMap.has(withBirthDate.id)) {
+                        return { ...withBirthDate, faceDescriptor: localFaceMap.get(withBirthDate.id) };
+                    }
+                    return withBirthDate;
                 });
                 dataToUse.members = migratedMembers;
 

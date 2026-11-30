@@ -83,6 +83,7 @@ export const translations = {
         sidebar: {
             dashboard: "Dashboard",
             transactions: "Points Entry",
+            attendance: "Face Attendance",
             members: "Members",
             rules: "Rules",
             recap: "Recap",
@@ -494,6 +495,7 @@ export const translations = {
         sidebar: {
             dashboard: "Beranda",
             transactions: "Catat Poin",
+            attendance: "Presensi Wajah",
             members: "Anggota",
             rules: "Aturan",
             recap: "Rekap",

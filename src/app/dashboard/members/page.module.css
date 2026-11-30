@@ -1,0 +1,185 @@
+.desktopTableWrap {
+    display: none;
+}
+
+.mobileCardList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.mobileSelectAllRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.45rem 0.25rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-text-muted);
+}
+
+.mobileSelectAllLabel {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+
+.memberCard {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-bg-subtle);
+    padding: 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.memberCardTop {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+}
+
+.memberCheckbox {
+    margin-top: 0.25rem;
+    cursor: pointer;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+.memberAvatar {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--color-primary), #8b5cf6);
+    color: white;
+    font-weight: 700;
+    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.memberCardInfo {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.memberNameRow {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.memberNameBtn {
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--color-primary);
+    cursor: pointer;
+}
+
+.faceBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 0.125rem 0.45rem;
+    border-radius: 9999px;
+    background: var(--color-success-bg);
+    color: var(--color-success);
+}
+
+.memberMeta {
+    font-size: 0.76rem;
+    color: var(--color-text-muted);
+    word-break: break-word;
+}
+
+.pointsPill {
+    font-weight: 800;
+    font-size: 0.95rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: var(--radius-md);
+    background: var(--color-bg-card);
+    border: 1px solid var(--color-border);
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.pointsPositive {
+    color: var(--color-success);
+}
+
+.pointsNegative {
+    color: var(--color-danger);
+}
+
+.memberCardActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--color-border);
+}
+
+.cardActionBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.4rem 0.65rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-card);
+    color: var(--color-text-main);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.cardActionBtn:hover {
+    background: var(--color-bg-hover);
+}
+
+.cardActionEnrolled {
+    border-color: var(--color-success);
+    color: var(--color-success);
+    background: var(--color-success-bg);
+}
+
+.cardActionDanger {
+    color: var(--color-danger);
+    margin-left: auto;
+}
+
+.emptyState {
+    text-align: center;
+    padding: 2rem 1rem;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}
+
+@media (min-width: 768px) {
+    .desktopTableWrap {
+        display: block;
+    }
+
+    .mobileCardList {
+        display: none;
+    }
+}

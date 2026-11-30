@@ -13,8 +13,8 @@
     }
 
     .panel {
-        height: 450px;
-        /* Membatasi tinggi agar Riwayat cepat terlihat */
+        height: auto;
+        max-height: 62vh;
     }
 }
 
@@ -1066,11 +1066,12 @@
 }
 
 .qrScanBtn {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
+    gap: 6px;
+    height: 42px;
+    padding: 0 12px;
     background: var(--color-primary-light);
     color: var(--color-primary);
     border: 1px solid var(--color-border);
@@ -1078,6 +1079,13 @@
     cursor: pointer;
     transition: all 0.2s;
     flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.scanBtnLabel {
+    line-height: 1;
 }
 
 .qrScanBtn:hover {

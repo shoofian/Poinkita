@@ -36,6 +36,7 @@ import {
   Menu
 } from 'lucide-react';
 import styles from './page.module.css';
+import { BottomNav } from '@/components/ui/BottomNav';
 import { useTheme } from '@/lib/context/ThemeContext';
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -67,6 +68,25 @@ function LandingContent() {
 
   // Modals State
   const [activeModal, setActiveModal] = useState<'LOGIN' | 'REGISTER' | 'PRICING' | null>(null);
+
+  const [activeTab, setActiveTab] = useState('HOME');
+
+  const handleTabChange = (tab: string) => {
+    setActiveTab(tab);
+    if (tab === 'HOME') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (tab === 'CHECK') {
+      const checker = document.getElementById('point-checker');
+      checker?.scrollIntoView({ behavior: 'smooth' });
+    } else if (tab === 'PROFILE') {
+      if (currentUser) {
+        router.push('/dashboard');
+      } else {
+        setActiveModal('LOGIN');
+      }
+    }
+  };
+
 
   // Login Form State
   const [loginUsername, setLoginUsername] = useState('');
@@ -400,9 +420,32 @@ function LandingContent() {
             {t.landing.registerBtn}
           </Button>
         </div>
-        <button className={styles.mobileMenuBtn} onClick={() => setIsMobileMenuOpen(true)}>
-          <Menu size={24} />
-        </button>
+        <div className={styles.mobileTopActions}>
+          <button
+            type="button"
+            className={styles.mobileIconBtn}
+            onClick={toggleLanguage}
+            aria-label="Ganti Bahasa"
+          >
+            <Languages size={18} />
+          </button>
+          <button
+            type="button"
+            className={styles.mobileIconBtn}
+            onClick={toggleTheme}
+            aria-label="Ganti Tema"
+          >
+            {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+          </button>
+          <button
+            type="button"
+            className={styles.mobileMenuBtn}
+            onClick={() => setIsMobileMenuOpen(true)}
+            aria-label="Menu"
+          >
+            <Menu size={20} />
+          </button>
+        </div>
       </motion.header>
 
       {/* Mobile Menu */}

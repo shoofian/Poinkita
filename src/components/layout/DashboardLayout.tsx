@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useStore } from '@/lib/context/StoreContext';
-import { FaBars } from 'react-icons/fa';
+import { useLanguage } from '@/lib/context/LanguageContext';
+import { FaBars, FaHome, FaChartBar, FaUserCheck, FaUsers, FaEllipsisH } from 'react-icons/fa';
 import { Sidebar } from './Sidebar';
 import styles from './Layout.module.css';
 
@@ -16,17 +18,15 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     const pathname = usePathname();
     const router = useRouter();
     const { currentUser, isLoaded } = useStore();
+    const { t } = useLanguage();
 
     useEffect(() => {
-        // Simple client-side route protection
-        // Only redirect once authentication data is fully loaded
         if (isLoaded && !currentUser) {
             router.replace('/');
             return;
         }
     }, [pathname, currentUser, isLoaded, router]);
 
-    // Show a premium centered loading screen while checking authentication status
     if (!isLoaded) {
         return (
             <div style={{
@@ -59,24 +59,40 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
         );
     }
 
-    const toggleSidebar = () => setIsSidebarOpen(!isSidebarOpen);
+    const mobileTabs = [
+        { label: t.sidebar.dashboard, href: '/dashboard', icon: FaHome },
+        { label: t.sidebar.transactions, href: '/dashboard/transactions', icon: FaChartBar },
+        { label: 'Presensi', href: '/dashboard/attendance', icon: FaUserCheck },
+        { label: t.sidebar.members, href: '/dashboard/members', icon: FaUsers },
+    ];
 
     return (
         <div className={styles.container}>
-            {/* Mobile Header / Hamburger */}
-            <div className={styles.mobileHeader}>
-                <button
-                    className={styles.hamburgerBtn}
-                    onClick={() => setIsSidebarOpen(true)}
-                >
-                    <FaBars />
-                </button>
-                <span className={styles.mobileLogo}>Poinkita</span>
-            </div>
+            {/* Mobile Header */}
+            <header className={styles.mobileHeader}>
+                <div className={styles.mobileHeaderLeft}>
+                    <button
+                        className={styles.hamburgerBtn}
+                        onClick={() => setIsSidebarOpen(true)}
+                        aria-label="Buka menu"
+                    >
+                        <FaBars />
+                    </button>
+                    <Link href="/dashboard" className={styles.mobileLogo}>Poinkita</Link>
+                </div>
+
+                {currentUser && (
+                    <Link href="/dashboard/profile" className={styles.mobileUserBadge}>
+                        <span className={styles.mobileUserAvatar}>
+                            {currentUser.name?.charAt(0)?.toUpperCase() || 'U'}
+                        </span>
+                        <span className={styles.mobileUserName}>{currentUser.name}</span>
+                    </Link>
+                )}
+            </header>
 
             <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-            {/* Overlay for mobile */}
             {isSidebarOpen && (
                 <div
                     className={styles.overlay}
@@ -87,6 +103,32 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
             <main className={styles.main}>
                 {children}
             </main>
+
+            {/* Mobile Bottom Navigation */}
+            <nav className={styles.mobileBottomNav} aria-label="Navigasi Mobile">
+                {mobileTabs.map((tab) => {
+                    const Icon = tab.icon;
+                    const isActive = pathname === tab.href;
+                    return (
+                        <Link
+                            key={tab.href}
+                            href={tab.href}
+                            className={`${styles.bottomNavItem} ${isActive ? styles.bottomNavItemActive : ''}`}
+                        >
+                            <Icon size={18} />
+                            <span>{tab.label}</span>
+                        </Link>
+                    );
+                })}
+                <button
+                    type="button"
+                    className={styles.bottomNavItem}
+                    onClick={() => setIsSidebarOpen(true)}
+                >
+                    <FaEllipsisH size={18} />
+                    <span>Menu</span>
+                </button>
+            </nav>
         </div>
     );
 };

@@ -75,7 +75,12 @@ export const getStoreData = async (): Promise<StoreData> => {
         }
 
         return {
-            members: membersRes.data || [],
+            members: (membersRes.data || []).map((m: any) => ({
+                ...m,
+                faceDescriptor: typeof m.faceDescriptor === 'string'
+                    ? JSON.parse(m.faceDescriptor)
+                    : (m.faceDescriptor ?? undefined)
+            })),
             rules: rulesRes.data || [],
             warningRules: warningRulesRes.data || [],
             transactions: transactionsRes.data || [],
@@ -95,12 +100,26 @@ export const getStoreData = async (): Promise<StoreData> => {
     }
 };
 
-export const saveStoreData = async (data: StoreData): Promise<void> => {
-    if (!supabase) return;
+export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissing?: boolean }> => {
+    if (!supabase) return {};
 
     try {
+        let faceColumnMissing = false;
+        const normalizedMembers = data.members.map(m => ({
+            ...m,
+            faceDescriptor: m.faceDescriptor ?? null
+        }));
+
+        let membersResult = await supabase.from('members').upsert(normalizedMembers);
+        if (membersResult.error && membersResult.error.message.toLowerCase().includes('facedescriptor')) {
+            // Column not yet added in Supabase; strip faceDescriptor so other member updates still succeed
+            faceColumnMissing = true;
+            const strippedMembers = data.members.map(({ faceDescriptor: _fd, ...rest }) => rest);
+            membersResult = await supabase.from('members').upsert(strippedMembers);
+        }
+
         const results = await Promise.all([
-            supabase.from('members').upsert(data.members),
+            Promise.resolve(membersResult),
             supabase.from('rules').upsert(data.rules),
             supabase.from('warningRules').upsert(data.warningRules),
             supabase.from('transactions').upsert(data.transactions),
@@ -157,6 +176,7 @@ export const saveStoreData = async (data: StoreData): Promise<void> => {
             deleteMissing('appeals', data.appeals)
         ]);
 
+        return { faceColumnMissing };
     } catch (error) {
         console.error('Error saving data to Supabase:', error);
         throw error;
