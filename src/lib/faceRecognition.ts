@@ -13,6 +13,13 @@ export interface FacePoint {
     y: number;
 }
 
+export interface FaceLivenessMetrics {
+    yawRatio: number;
+    pitchRatio: number;
+    ear: number;
+    mar: number;
+}
+
 export interface FaceDetectionResult {
     descriptor: number[];
     box: { x: number; y: number; width: number; height: number };
@@ -20,6 +27,7 @@ export interface FaceDetectionResult {
     ear: number;
     leftEye: FacePoint[];
     rightEye: FacePoint[];
+    liveness: FaceLivenessMetrics;
 }
 
 export interface FaceMatchResult {
@@ -77,6 +85,71 @@ function computeSingleEyeEAR(eye: FacePoint[]): number {
     return (vertical1 + vertical2) / (2 * horizontal);
 }
 
+function averagePoint(points: FacePoint[]): FacePoint {
+    if (points.length === 0) return { x: 0, y: 0 };
+    let sumX = 0;
+    let sumY = 0;
+    for (const p of points) {
+        sumX += p.x;
+        sumY += p.y;
+    }
+    return { x: sumX / points.length, y: sumY / points.length };
+}
+
+function computeMouthMAR(mouth: FacePoint[]): number {
+    // 68-landmark mouth has 20 points (indices 0..19): 0 & 6 are outer corners; 13..19 inner lips
+    if (mouth.length < 19) return 0.1;
+    const width = pointDistance(mouth[0], mouth[6]);
+    if (width === 0) return 0.1;
+    const v1 = pointDistance(mouth[13], mouth[19]);
+    const v2 = pointDistance(mouth[14], mouth[18]);
+    const v3 = pointDistance(mouth[15], mouth[17]);
+    return (v1 + v2 + v3) / (3 * width);
+}
+
+function mapDetectionResult(detection: any): FaceDetectionResult {
+    const leftEye: FacePoint[] = detection.landmarks.getLeftEye().map((p: any) => ({ x: p.x, y: p.y }));
+    const rightEye: FacePoint[] = detection.landmarks.getRightEye().map((p: any) => ({ x: p.x, y: p.y }));
+    const nose: FacePoint[] = detection.landmarks.getNose().map((p: any) => ({ x: p.x, y: p.y }));
+    const mouth: FacePoint[] = detection.landmarks.getMouth().map((p: any) => ({ x: p.x, y: p.y }));
+
+    const ear = (computeSingleEyeEAR(leftEye) + computeSingleEyeEAR(rightEye)) / 2;
+    const mar = computeMouthMAR(mouth);
+
+    const leftEyeCenter = averagePoint(leftEye);
+    const rightEyeCenter = averagePoint(rightEye);
+    const eyeMidX = (leftEyeCenter.x + rightEyeCenter.x) / 2;
+    const eyeMidY = (leftEyeCenter.y + rightEyeCenter.y) / 2;
+    const interOcularDist = Math.max(1, pointDistance(leftEyeCenter, rightEyeCenter));
+
+    const noseTip = nose[3] || averagePoint(nose);
+    const mouthCenter = averagePoint(mouth);
+    const faceVerticalSpan = Math.max(1, mouthCenter.y - eyeMidY);
+
+    const yawRatio = (noseTip.x - eyeMidX) / interOcularDist;
+    const pitchRatio = (noseTip.y - eyeMidY) / faceVerticalSpan;
+
+    return {
+        descriptor: Array.from(detection.descriptor),
+        box: {
+            x: detection.detection.box.x,
+            y: detection.detection.box.y,
+            width: detection.detection.box.width,
+            height: detection.detection.box.height,
+        },
+        score: detection.detection.score,
+        ear,
+        leftEye,
+        rightEye,
+        liveness: {
+            yawRatio,
+            pitchRatio,
+            ear,
+            mar,
+        },
+    };
+}
+
 export async function detectSingleFace(
     input: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
     options: { inputSize?: number; scoreThreshold?: number } = {}
@@ -95,24 +168,7 @@ export async function detectSingleFace(
         .withFaceDescriptor();
 
     if (!detection) return null;
-
-    const leftEye = detection.landmarks.getLeftEye().map((p) => ({ x: p.x, y: p.y }));
-    const rightEye = detection.landmarks.getRightEye().map((p) => ({ x: p.x, y: p.y }));
-    const ear = (computeSingleEyeEAR(leftEye) + computeSingleEyeEAR(rightEye)) / 2;
-
-    return {
-        descriptor: Array.from(detection.descriptor),
-        box: {
-            x: detection.detection.box.x,
-            y: detection.detection.box.y,
-            width: detection.detection.box.width,
-            height: detection.detection.box.height,
-        },
-        score: detection.detection.score,
-        ear,
-        leftEye,
-        rightEye,
-    };
+    return mapDetectionResult(detection);
 }
 
 export async function detectAllFaces(
@@ -132,25 +188,7 @@ export async function detectAllFaces(
         .withFaceLandmarks()
         .withFaceDescriptors();
 
-    return detections.map((detection) => {
-        const leftEye = detection.landmarks.getLeftEye().map((p) => ({ x: p.x, y: p.y }));
-        const rightEye = detection.landmarks.getRightEye().map((p) => ({ x: p.x, y: p.y }));
-        const ear = (computeSingleEyeEAR(leftEye) + computeSingleEyeEAR(rightEye)) / 2;
-
-        return {
-            descriptor: Array.from(detection.descriptor),
-            box: {
-                x: detection.detection.box.x,
-                y: detection.detection.box.y,
-                width: detection.detection.box.width,
-                height: detection.detection.box.height,
-            },
-            score: detection.detection.score,
-            ear,
-            leftEye,
-            rightEye,
-        };
-    });
+    return detections.map(mapDetectionResult);
 }
 
 export function euclideanDistance(a: number[], b: number[]): number {

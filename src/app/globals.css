@@ -28,11 +28,11 @@ body {
   height: 4px;
 }
 
-/* Ensure touch-friendly form controls on mobile without stretching inline links/icon buttons */
+/* Ensure compact, touch-friendly form controls on mobile */
 input:not([type='checkbox']):not([type='radio']),
 select,
 textarea {
-  min-height: 44px;
+  min-height: 38px;
 }
 
 @media (min-width: 768px) {

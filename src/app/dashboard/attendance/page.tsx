@@ -13,6 +13,7 @@ import {
     detectAllFaces,
     matchFaceDescriptor,
     captureVideoFrame,
+    FaceDetectionResult,
 } from '@/lib/faceRecognition';
 import * as XLSX from 'xlsx';
 import {
@@ -45,6 +46,17 @@ type ScanMode = 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
 interface ScanToast {
     type: 'success' | 'warning' | 'error';
     message: string;
+}
+
+interface LivenessSample {
+    timestamp: number;
+    yawRatio: number;
+    pitchRatio: number;
+    ear: number;
+    mar: number;
+    centerX: number;
+    centerY: number;
+    boxWidth: number;
 }
 
 function getLocalDateStr(d: Date = new Date()): string {
@@ -143,6 +155,7 @@ export default function FaceAttendancePage() {
     // Scan / Camera state
     const [scanMode, setScanMode] = useState<ScanMode>('AUTO');
     const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+    const [antiSpoof3DEnabled, setAntiSpoof3DEnabled] = useState(true);
     const [saveEvidence, setSaveEvidence] = useState(true);
     const [isKioskMode, setIsKioskMode] = useState(false);
     const [isCameraActive, setIsCameraActive] = useState(false);
@@ -159,6 +172,8 @@ export default function FaceAttendancePage() {
     const [dailyDivision, setDailyDivision] = useState<string>('');
     const [dailyStatusFilter, setDailyStatusFilter] = useState<string>('ALL');
     const [dailySearch, setDailySearch] = useState<string>('');
+    const [dailyPage, setDailyPage] = useState<number>(1);
+    const [dailyPageSize, setDailyPageSize] = useState<number>(10);
     const [editingMember, setEditingMember] = useState<Member | null>(null);
     const [editForm, setEditForm] = useState<{
         status: AttendanceStatus;
@@ -175,7 +190,11 @@ export default function FaceAttendancePage() {
     // Recap & Export state
     const [recapStart, setRecapStart] = useState<string>(getMonthStartStr());
     const [recapEnd, setRecapEnd] = useState<string>(todayDate);
+    const [recapPreset, setRecapPreset] = useState<'TODAY' | 'WEEK' | 'MONTH' | 'PREV_MONTH' | 'CUSTOM'>('MONTH');
+    const [recapView, setRecapView] = useState<'DIVISION' | 'MEMBER' | 'DATE'>('DIVISION');
     const [recapDivision, setRecapDivision] = useState<string>('');
+    const [recapCategory, setRecapCategory] = useState<'ALL' | 'HIGH' | 'LOW' | 'LATE' | 'ALPA' | 'LEAVE' | 'PERFECT'>('ALL');
+    const [recapSort, setRecapSort] = useState<'NAME_ASC' | 'PCT_DESC' | 'PCT_ASC' | 'LATE_DESC' | 'ALPA_DESC' | 'HOURS_DESC'>('PCT_DESC');
     const [recapSearch, setRecapSearch] = useState<string>('');
 
     // Face Enrollment & Settings state
@@ -196,15 +215,80 @@ export default function FaceAttendancePage() {
         }
     }, [activeTab, isCameraActive]);
 
-    // Refs for live detection loop
+    // Refs for live detection loop & fullscreen kiosk
+    const kioskCardRef = useRef<HTMLDivElement | null>(null);
+    const enteredNativeFsRef = useRef<boolean>(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const scanTimerRef = useRef<number | null>(null);
     const toastTimerRef = useRef<number | null>(null);
 
+    const toggleKioskMode = useCallback(async () => {
+        if (!isKioskMode) {
+            setIsKioskMode(true);
+            document.body.style.overflow = 'hidden';
+            const el = kioskCardRef.current as any;
+            if (el) {
+                try {
+                    if (el.requestFullscreen) {
+                        await el.requestFullscreen();
+                        enteredNativeFsRef.current = true;
+                    } else if (el.webkitRequestFullscreen) {
+                        await el.webkitRequestFullscreen();
+                        enteredNativeFsRef.current = true;
+                    }
+                } catch {
+                    // Fallback to fixed viewport fullscreen CSS overlay
+                    enteredNativeFsRef.current = false;
+                }
+            }
+        } else {
+            setIsKioskMode(false);
+            document.body.style.overflow = '';
+            enteredNativeFsRef.current = false;
+            try {
+                if (document.fullscreenElement) {
+                    await document.exitFullscreen();
+                } else if ((document as any).webkitFullscreenElement) {
+                    await (document as any).webkitExitFullscreen?.();
+                }
+            } catch {
+                // ignore
+            }
+        }
+    }, [isKioskMode]);
+
+    useEffect(() => {
+        const handleFullscreenChange = () => {
+            const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+            if (!fsEl && enteredNativeFsRef.current) {
+                enteredNativeFsRef.current = false;
+                setIsKioskMode(false);
+                document.body.style.overflow = '';
+            }
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && isKioskMode) {
+                setIsKioskMode(false);
+                document.body.style.overflow = '';
+                enteredNativeFsRef.current = false;
+            }
+        };
+        document.addEventListener('fullscreenchange', handleFullscreenChange);
+        document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('fullscreenchange', handleFullscreenChange);
+            document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+            window.removeEventListener('keydown', handleKeyDown);
+            document.body.style.overflow = '';
+        };
+    }, [isKioskMode]);
+
     const cooldownMapRef = useRef<Map<string, number>>(new Map());
     const localWindowDoneRef = useRef<Map<string, { label: string; time: string }>>(new Map());
+    const livenessWindowRef = useRef<Map<string, LivenessSample[]>>(new Map());
 
     const latestRef = useRef({
         members,
@@ -213,6 +297,7 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
+        antiSpoof3DEnabled,
         saveEvidence,
         facingMode,
         currentUser,
@@ -226,6 +311,7 @@ export default function FaceAttendancePage() {
             attendanceRecords,
             attendanceSettings,
             scanMode,
+            antiSpoof3DEnabled,
             saveEvidence,
             facingMode,
             currentUser,
@@ -237,6 +323,7 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
+        antiSpoof3DEnabled,
         saveEvidence,
         facingMode,
         currentUser,
@@ -278,6 +365,7 @@ export default function FaceAttendancePage() {
             const ctx = canvasRef.current.getContext('2d');
             ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
         }
+        livenessWindowRef.current.clear();
         setIsCameraReady(false);
         setHudStatus({ tone: 'neutral', text: 'Kamera dijeda' });
     }, []);
@@ -673,6 +761,94 @@ export default function FaceAttendancePage() {
         return null;
     };
 
+    const evaluatePassive3DLiveness = (
+        memberId: string,
+        detection: FaceDetectionResult,
+        nowMs: number
+    ): 'PASS' | 'CHECKING' | 'STATIC_WAIT' | 'SPOOF_2D' => {
+        const existing = (livenessWindowRef.current.get(memberId) || []).filter(
+            (s) => nowMs - s.timestamp <= 3500
+        );
+
+        // Reset window if the person was absent for > 1.5s
+        const lastSample = existing[existing.length - 1];
+        const baseSamples = lastSample && nowMs - lastSample.timestamp > 1500 ? [] : existing;
+
+        const nextSample: LivenessSample = {
+            timestamp: nowMs,
+            yawRatio: detection.liveness.yawRatio,
+            pitchRatio: detection.liveness.pitchRatio,
+            ear: detection.liveness.ear,
+            mar: detection.liveness.mar,
+            centerX: detection.box.x + detection.box.width / 2,
+            centerY: detection.box.y + detection.box.height / 2,
+            boxWidth: Math.max(1, detection.box.width),
+        };
+
+        const samples = [...baseSamples, nextSample].slice(-14);
+        livenessWindowRef.current.set(memberId, samples);
+
+        const elapsedMs = nowMs - samples[0].timestamp;
+        if (samples.length < 3 || elapsedMs < 450) {
+            return 'CHECKING';
+        }
+
+        let minYaw = Infinity, maxYaw = -Infinity;
+        let minPitch = Infinity, maxPitch = -Infinity;
+        let minEar = Infinity, maxEar = -Infinity;
+        let minMar = Infinity, maxMar = -Infinity;
+        let minCx = Infinity, maxCx = -Infinity;
+        let minCy = Infinity, maxCy = -Infinity;
+        let sumW = 0;
+
+        for (const s of samples) {
+            if (s.yawRatio < minYaw) minYaw = s.yawRatio;
+            if (s.yawRatio > maxYaw) maxYaw = s.yawRatio;
+            if (s.pitchRatio < minPitch) minPitch = s.pitchRatio;
+            if (s.pitchRatio > maxPitch) maxPitch = s.pitchRatio;
+            if (s.ear < minEar) minEar = s.ear;
+            if (s.ear > maxEar) maxEar = s.ear;
+            if (s.mar < minMar) minMar = s.mar;
+            if (s.mar > maxMar) maxMar = s.mar;
+            if (s.centerX < minCx) minCx = s.centerX;
+            if (s.centerX > maxCx) maxCx = s.centerX;
+            if (s.centerY < minCy) minCy = s.centerY;
+            if (s.centerY > maxCy) maxCy = s.centerY;
+            sumW += s.boxWidth;
+        }
+
+        const avgW = sumW / samples.length;
+        const yawRange = maxYaw - minYaw;
+        const pitchRange = maxPitch - minPitch;
+        const earRange = maxEar - minEar;
+        const marRange = maxMar - minMar;
+
+        const pose3DDelta = yawRange + pitchRange;
+        const microExprDelta = earRange + marRange;
+        const planarMove = (maxCx - minCx + (maxCy - minCy)) / Math.max(1, avgW);
+
+        // Real 3D faces naturally exhibit subtle 3D parallax (yaw/pitch) or micro-expression shifts
+        if (
+            pose3DDelta >= 0.017 ||
+            microExprDelta >= 0.026 ||
+            pose3DDelta * 1.4 + microExprDelta >= 0.030
+        ) {
+            livenessWindowRef.current.delete(memberId);
+            return 'PASS';
+        }
+
+        // Flat 2D photo moved in front of camera: high 2D translation with rigid 3D pose ratios
+        if (planarMove > 0.075 && pose3DDelta < 0.015) {
+            return 'SPOOF_2D';
+        }
+
+        if (elapsedMs >= 1600) {
+            return 'STATIC_WAIT';
+        }
+
+        return 'CHECKING';
+    };
+
     // Continuous multi-face recognition loop
     useEffect(() => {
         if (!isCameraActive || !isCameraReady || activeTab !== 'SCAN') return;
@@ -700,6 +876,7 @@ export default function FaceAttendancePage() {
                             attendanceRecords: currRecords,
                             attendanceSettings: cfg,
                             scanMode: mode,
+                            antiSpoof3DEnabled: check3D,
                         } = latestRef.current;
 
                         const enrolled = currMembers.filter(
@@ -716,6 +893,8 @@ export default function FaceAttendancePage() {
 
                         let newlyRecordedCount = 0;
                         let alreadyDoneCount = 0;
+                        let checkingCount = 0;
+                        let spoofSuspectCount = 0;
                         let unknownCount = 0;
                         const seenMemberIdsThisFrame = new Set<string>();
 
@@ -765,6 +944,37 @@ export default function FaceAttendancePage() {
                                 return;
                             }
 
+                            if (check3D) {
+                                const livenessResult = evaluatePassive3DLiveness(member.id, detection, nowMs);
+                                if (livenessResult === 'CHECKING') {
+                                    checkingCount++;
+                                    overlayItems.push({
+                                        box: detection.box,
+                                        label: `${member.name} • Verifikasi 3D...`,
+                                        color: '#3b82f6',
+                                    });
+                                    return;
+                                }
+                                if (livenessResult === 'SPOOF_2D') {
+                                    spoofSuspectCount++;
+                                    overlayItems.push({
+                                        box: detection.box,
+                                        label: `${member.name} • Terindikasi Foto (2D)`,
+                                        color: '#ef4444',
+                                    });
+                                    return;
+                                }
+                                if (livenessResult === 'STATIC_WAIT') {
+                                    spoofSuspectCount++;
+                                    overlayItems.push({
+                                        box: detection.box,
+                                        label: `${member.name} • Foto Statis? Gerakkan Kepala`,
+                                        color: '#f59e0b',
+                                    });
+                                    return;
+                                }
+                            }
+
                             // Eligible for check-in or check-out right now
                             newlyRecordedCount++;
                             overlayItems.push({
@@ -778,13 +988,22 @@ export default function FaceAttendancePage() {
                         drawOverlayBoxes(overlayItems);
 
                         if (newlyRecordedCount > 0) {
-                            // processFaceMatch already sets detailed toast & HUD; for multi-face add count summary if >1
                             if (detections.length > 1) {
                                 setHudStatus({
                                     tone: 'success',
                                     text: `${detections.length} wajah: ${newlyRecordedCount} dicatat${alreadyDoneCount > 0 ? `, ${alreadyDoneCount} sudah presensi` : ''}`,
                                 });
                             }
+                        } else if (spoofSuspectCount > 0) {
+                            setHudStatus({
+                                tone: 'warning',
+                                text: 'Terindikasi gambar statis/2D — hadapkan wajah asli & gerak ringan',
+                            });
+                        } else if (checkingCount > 0) {
+                            setHudStatus({
+                                tone: 'liveness',
+                                text: 'Memverifikasi gerakan alami 3D...',
+                            });
                         } else if (alreadyDoneCount > 0) {
                             setHudStatus({
                                 tone: 'liveness',
@@ -806,7 +1025,7 @@ export default function FaceAttendancePage() {
             }
 
             if (!cancelled) {
-                scanTimerRef.current = window.setTimeout(scanTick, 240);
+                scanTimerRef.current = window.setTimeout(scanTick, 220);
             }
         };
 
@@ -888,6 +1107,13 @@ export default function FaceAttendancePage() {
         };
     }, [attendanceRecords, dailyDate, members.length]);
 
+    const totalDailyPages = Math.max(1, Math.ceil(dailyRows.length / dailyPageSize));
+    const safeDailyPage = Math.min(dailyPage, totalDailyPages);
+    const paginatedDailyRows = useMemo(() => {
+        const start = (safeDailyPage - 1) * dailyPageSize;
+        return dailyRows.slice(start, start + dailyPageSize);
+    }, [dailyRows, safeDailyPage, dailyPageSize]);
+
     // Recap calculation
     const recapPeriodRecords = useMemo(() => {
         return attendanceRecords.filter((r) => r.date >= recapStart && r.date <= recapEnd);
@@ -900,7 +1126,7 @@ export default function FaceAttendancePage() {
 
     const recapRows = useMemo(() => {
         const q = recapSearch.trim().toLowerCase();
-        return members
+        const base = members
             .filter((m) => {
                 const matchesDiv = !recapDivision || m.division === recapDivision;
                 const matchesSearch =
@@ -949,8 +1175,179 @@ export default function FaceAttendancePage() {
                     totalWorkMinutes,
                     attendancePct,
                 };
+            })
+            .filter((row) => {
+                if (recapCategory === 'HIGH') return row.attendancePct >= 80;
+                if (recapCategory === 'LOW') return row.attendancePct < 80;
+                if (recapCategory === 'LATE') return row.terlambat > 0;
+                if (recapCategory === 'ALPA') return row.alpa > 0;
+                if (recapCategory === 'LEAVE') return row.izin + row.sakit > 0;
+                if (recapCategory === 'PERFECT') return row.attendancePct === 100 && row.terlambat === 0 && row.hadir > 0;
+                return true;
             });
-    }, [members, recapPeriodRecords, recapDivision, recapSearch, activeDatesCount]);
+
+        return [...base].sort((a, b) => {
+            if (recapSort === 'PCT_DESC') return b.attendancePct - a.attendancePct || a.member.name.localeCompare(b.member.name);
+            if (recapSort === 'PCT_ASC') return a.attendancePct - b.attendancePct || a.member.name.localeCompare(b.member.name);
+            if (recapSort === 'LATE_DESC') return b.terlambat - a.terlambat || b.totalLateMinutes - a.totalLateMinutes;
+            if (recapSort === 'ALPA_DESC') return b.alpa - a.alpa || a.attendancePct - b.attendancePct;
+            if (recapSort === 'HOURS_DESC') return b.totalWorkMinutes - a.totalWorkMinutes;
+            return a.member.name.localeCompare(b.member.name);
+        });
+    }, [members, recapPeriodRecords, recapDivision, recapSearch, activeDatesCount, recapCategory, recapSort]);
+
+    // Division-level attendance recap
+    const divisionRecapRows = useMemo(() => {
+        const q = recapSearch.trim().toLowerCase();
+        const base = divisions
+            .filter((div) => {
+                if (recapDivision && div !== recapDivision) return false;
+                if (q && !div.toLowerCase().includes(q)) return false;
+                return true;
+            })
+            .map((div) => {
+                const divMembers = members.filter((m) => m.division === div);
+                const divMemberIds = new Set(divMembers.map((m) => m.id));
+                const divRecs = recapPeriodRecords.filter((r) => divMemberIds.has(r.memberId));
+
+                let hadir = 0;
+                let terlambat = 0;
+                let totalLateMinutes = 0;
+                let izin = 0;
+                let sakit = 0;
+                let alpa = 0;
+                let totalWorkMinutes = 0;
+
+                divRecs.forEach((r) => {
+                    if (r.status === 'HADIR') hadir++;
+                    else if (r.status === 'TERLAMBAT') {
+                        terlambat++;
+                        totalLateMinutes += r.lateMinutes || 0;
+                    } else if (r.status === 'IZIN') izin++;
+                    else if (r.status === 'SAKIT') sakit++;
+                    else if (r.status === 'ALPA') alpa++;
+                    totalWorkMinutes += getDurationMinutes(r.checkInTime, r.checkOutTime);
+                });
+
+                const presentCount = hadir + terlambat;
+                const totalSlots = divMembers.length * activeDatesCount;
+                const attendancePct =
+                    recapPeriodRecords.length === 0 || totalSlots === 0
+                        ? 0
+                        : Math.min(100, Math.round((presentCount / Math.max(totalSlots, divRecs.length)) * 100));
+                const onTimePct =
+                    presentCount === 0 ? 0 : Math.round((hadir / presentCount) * 100);
+
+                return {
+                    division: div,
+                    memberCount: divMembers.length,
+                    hadir,
+                    terlambat,
+                    totalLateMinutes,
+                    izin,
+                    sakit,
+                    alpa,
+                    totalWorkMinutes,
+                    attendancePct,
+                    onTimePct,
+                };
+            })
+            .filter((d) => {
+                if (recapCategory === 'HIGH') return d.attendancePct >= 80;
+                if (recapCategory === 'LOW') return d.attendancePct < 80;
+                if (recapCategory === 'LATE') return d.terlambat > 0;
+                if (recapCategory === 'ALPA') return d.alpa > 0;
+                if (recapCategory === 'LEAVE') return d.izin + d.sakit > 0;
+                if (recapCategory === 'PERFECT') return d.attendancePct === 100 && d.terlambat === 0 && d.hadir > 0;
+                return true;
+            });
+
+        return [...base].sort((a, b) => {
+            if (recapSort === 'PCT_DESC') return b.attendancePct - a.attendancePct || a.division.localeCompare(b.division);
+            if (recapSort === 'PCT_ASC') return a.attendancePct - b.attendancePct || a.division.localeCompare(b.division);
+            if (recapSort === 'LATE_DESC') return b.terlambat - a.terlambat || b.totalLateMinutes - a.totalLateMinutes;
+            if (recapSort === 'ALPA_DESC') return b.alpa - a.alpa || a.attendancePct - b.attendancePct;
+            if (recapSort === 'HOURS_DESC') return b.totalWorkMinutes - a.totalWorkMinutes;
+            return a.division.localeCompare(b.division);
+        });
+    }, [divisions, members, recapPeriodRecords, activeDatesCount, recapDivision, recapSearch, recapCategory, recapSort]);
+
+    // Date-level daily trend recap (respecting division filter if selected)
+    const dateRecapRows = useMemo(() => {
+        const targetMembers = recapDivision
+            ? members.filter((m) => m.division === recapDivision)
+            : members;
+        const targetIds = new Set(targetMembers.map((m) => m.id));
+        const grouped = new Map<string, AttendanceRecord[]>();
+
+        recapPeriodRecords
+            .filter((r) => targetIds.has(r.memberId))
+            .forEach((r) => {
+                const list = grouped.get(r.date) || [];
+                list.push(r);
+                grouped.set(r.date, list);
+            });
+
+        return Array.from(grouped.entries())
+            .sort((a, b) => b[0].localeCompare(a[0]))
+            .map(([date, recs]) => {
+                const hadir = recs.filter((r) => r.status === 'HADIR').length;
+                const terlambat = recs.filter((r) => r.status === 'TERLAMBAT').length;
+                const izin = recs.filter((r) => r.status === 'IZIN').length;
+                const sakit = recs.filter((r) => r.status === 'SAKIT').length;
+                const alpa = recs.filter((r) => r.status === 'ALPA').length;
+                const presentCount = hadir + terlambat;
+                const attendancePct =
+                    targetMembers.length === 0
+                        ? 0
+                        : Math.min(100, Math.round((presentCount / targetMembers.length) * 100));
+                return {
+                    date,
+                    totalMembers: targetMembers.length,
+                    hadir,
+                    terlambat,
+                    izin,
+                    sakit,
+                    alpa,
+                    belum: Math.max(0, targetMembers.length - recs.length),
+                    attendancePct,
+                };
+            });
+    }, [members, recapPeriodRecords, recapDivision]);
+
+    // Executive summary over currently filtered members
+    const recapSummary = useMemo(() => {
+        if (recapRows.length === 0) {
+            return { avgPct: 0, totalHadir: 0, totalLate: 0, totalLeave: 0, totalAlpa: 0, totalMinutes: 0, totalLateMins: 0 };
+        }
+        let sumPct = 0;
+        let totalHadir = 0;
+        let totalLate = 0;
+        let totalLeave = 0;
+        let totalAlpa = 0;
+        let totalMinutes = 0;
+        let totalLateMins = 0;
+
+        recapRows.forEach((r) => {
+            sumPct += r.attendancePct;
+            totalHadir += r.hadir;
+            totalLate += r.terlambat;
+            totalLeave += r.izin + r.sakit;
+            totalAlpa += r.alpa;
+            totalMinutes += r.totalWorkMinutes;
+            totalLateMins += r.totalLateMinutes;
+        });
+
+        return {
+            avgPct: Math.round(sumPct / recapRows.length),
+            totalHadir,
+            totalLate,
+            totalLeave,
+            totalAlpa,
+            totalMinutes,
+            totalLateMins,
+        };
+    }, [recapRows]);
 
     const handleQuickSetStatus = (member: Member, status: AttendanceStatus) => {
         const recordId = `ATT__${member.id}__${dailyDate}`;
@@ -1086,8 +1483,32 @@ export default function FaceAttendancePage() {
                 };
             });
 
+        const divisionSheetData = divisionRecapRows.map((d, idx) => ({
+            No: idx + 1,
+            Divisi: d.division,
+            'Jumlah Anggota': d.memberCount,
+            'Hadir (Tepat)': d.hadir,
+            Terlambat: d.terlambat,
+            'Total Menit Telat': d.totalLateMinutes,
+            Izin: d.izin,
+            Sakit: d.sakit,
+            Alpa: d.alpa,
+            'Total Jam Hadir': formatDurationMinutes(d.totalWorkMinutes),
+            'Ketepatan Waktu (%)': `${d.onTimePct}%`,
+            'Kehadiran Divisi (%)': `${d.attendancePct}%`,
+        }));
+
         const wb = XLSX.utils.book_new();
-        const wsSummary = XLSX.utils.json_to_sheet(summarySheetData);
+        const wsSummary = XLSX.utils.json_to_sheet(
+            summarySheetData.length > 0
+                ? summarySheetData
+                : [{ Info: 'Tidak ada data anggota sesuai filter.' }]
+        );
+        const wsDivision = XLSX.utils.json_to_sheet(
+            divisionSheetData.length > 0
+                ? divisionSheetData
+                : [{ Info: 'Tidak ada data divisi.' }]
+        );
         const wsDetail = XLSX.utils.json_to_sheet(
             detailSheetData.length > 0
                 ? detailSheetData
@@ -1095,6 +1516,7 @@ export default function FaceAttendancePage() {
         );
 
         XLSX.utils.book_append_sheet(wb, wsSummary, 'Ringkasan Anggota');
+        XLSX.utils.book_append_sheet(wb, wsDivision, 'Ringkasan Divisi');
         XLSX.utils.book_append_sheet(wb, wsDetail, 'Detail Harian');
         XLSX.writeFile(wb, `Rekap_Presensi_Poinkita_${recapStart}_sd_${recapEnd}.xlsx`);
     };
@@ -1240,7 +1662,10 @@ export default function FaceAttendancePage() {
             {/* TAB 1: KIOSK CAMERA SCAN */}
             {activeTab === 'SCAN' && (
                 <div className={`${styles.mainGrid} ${isKioskMode ? styles.mainGridKiosk : ''}`}>
-                    <div className={styles.card}>
+                    <div
+                        ref={kioskCardRef}
+                        className={`${styles.card} ${isKioskMode ? styles.kioskFullscreen : ''}`}
+                    >
                         <div className={styles.cardHeader}>
                             <h2 className={styles.cardTitle}>
                                 <Camera size={18} color="var(--color-primary)" /> Kiosk Kamera Masuk / Pulang
@@ -1248,11 +1673,11 @@ export default function FaceAttendancePage() {
                             <div className={styles.cameraActions}>
                                 <Button
                                     variant="secondary"
-                                    onClick={() => setIsKioskMode((v) => !v)}
-                                    title={isKioskMode ? 'Tampilan Normal' : 'Perluas Kiosk'}
+                                    onClick={toggleKioskMode}
+                                    title={isKioskMode ? 'Keluar Fullscreen' : 'Mode Kiosk Layar Penuh'}
                                 >
                                     {isKioskMode ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-                                    {isKioskMode ? 'Normal' : 'Kiosk'}
+                                    {isKioskMode ? 'Keluar Kiosk' : 'Kiosk Fullscreen'}
                                 </Button>
                                 {isCameraActive ? (
                                     <Button variant="danger" onClick={() => setIsCameraActive(false)}>
@@ -1316,6 +1741,17 @@ export default function FaceAttendancePage() {
                             </div>
 
                             <div className={styles.togglesRow}>
+                                <button
+                                    type="button"
+                                    className={`${styles.toggleChip} ${antiSpoof3DEnabled ? styles.toggleChipActive : ''}`}
+                                    onClick={() => {
+                                        livenessWindowRef.current.clear();
+                                        setAntiSpoof3DEnabled((v) => !v);
+                                    }}
+                                    title="Mendeteksi gerakan alami 3D & menolak foto statis/2D"
+                                >
+                                    <ScanFace size={14} /> Anti-Foto 3D: {antiSpoof3DEnabled ? 'Aktif' : 'Nonaktif'}
+                                </button>
                                 <button
                                     type="button"
                                     className={`${styles.toggleChip} ${saveEvidence ? styles.toggleChipActive : ''}`}
@@ -1513,20 +1949,29 @@ export default function FaceAttendancePage() {
                                 type="date"
                                 className={styles.inputControl}
                                 value={dailyDate}
-                                onChange={(e) => setDailyDate(e.target.value)}
+                                onChange={(e) => {
+                                    setDailyDate(e.target.value);
+                                    setDailyPage(1);
+                                }}
                             />
                             <input
                                 type="text"
                                 className={styles.inputControl}
                                 placeholder="Cari nama / ID..."
                                 value={dailySearch}
-                                onChange={(e) => setDailySearch(e.target.value)}
+                                onChange={(e) => {
+                                    setDailySearch(e.target.value);
+                                    setDailyPage(1);
+                                }}
                                 style={{ flex: 1, minWidth: '160px' }}
                             />
                             <select
                                 className={styles.selectControl}
                                 value={dailyDivision}
-                                onChange={(e) => setDailyDivision(e.target.value)}
+                                onChange={(e) => {
+                                    setDailyDivision(e.target.value);
+                                    setDailyPage(1);
+                                }}
                             >
                                 <option value="">Semua Divisi</option>
                                 {divisions.map((div) => (
@@ -1536,7 +1981,10 @@ export default function FaceAttendancePage() {
                             <select
                                 className={styles.selectControl}
                                 value={dailyStatusFilter}
-                                onChange={(e) => setDailyStatusFilter(e.target.value)}
+                                onChange={(e) => {
+                                    setDailyStatusFilter(e.target.value);
+                                    setDailyPage(1);
+                                }}
                             >
                                 <option value="ALL">Semua Status</option>
                                 <option value="BELUM">Belum Hadir</option>
@@ -1550,10 +1998,10 @@ export default function FaceAttendancePage() {
 
                         {/* Mobile Cards */}
                         <div className={styles.mobileCards}>
-                            {dailyRows.length === 0 ? (
+                            {paginatedDailyRows.length === 0 ? (
                                 <div className={styles.emptyState}>Tidak ada anggota yang sesuai filter.</div>
                             ) : (
-                                dailyRows.map(({ member, record }) => {
+                                paginatedDailyRows.map(({ member, record }) => {
                                     const dur = getDurationMinutes(record?.checkInTime, record?.checkOutTime);
                                     return (
                                         <div key={`daily-card-${member.id}`} className={styles.mobileRecordCard}>
@@ -1628,14 +2076,14 @@ export default function FaceAttendancePage() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {dailyRows.length === 0 ? (
+                                    {paginatedDailyRows.length === 0 ? (
                                         <tr>
                                             <td colSpan={8} className={styles.emptyState}>
                                                 Tidak ada anggota yang sesuai filter.
                                             </td>
                                         </tr>
                                     ) : (
-                                        dailyRows.map(({ member, record }) => {
+                                        paginatedDailyRows.map(({ member, record }) => {
                                             const dur = getDurationMinutes(record?.checkInTime, record?.checkOutTime);
                                             const thumb = record?.checkOutEvidence || record?.checkInEvidence;
                                             return (
@@ -1685,6 +2133,49 @@ export default function FaceAttendancePage() {
                                 </tbody>
                             </table>
                         </div>
+
+                        {/* Daily List Pagination */}
+                        <div className={styles.paginationBar}>
+                            <div className={styles.paginationMeta}>
+                                <span>{t.common.rowsPerPage}:</span>
+                                <select
+                                    className={styles.selectControl}
+                                    value={dailyPageSize}
+                                    onChange={(e) => {
+                                        setDailyPageSize(Number(e.target.value));
+                                        setDailyPage(1);
+                                    }}
+                                    style={{ padding: '0.3rem 0.55rem', minHeight: '34px' }}
+                                >
+                                    {[10, 20, 50, 100].map((size) => (
+                                        <option key={size} value={size}>{size}</option>
+                                    ))}
+                                </select>
+                                <span>
+                                    Menampilkan {dailyRows.length === 0 ? 0 : (safeDailyPage - 1) * dailyPageSize + 1}–
+                                    {Math.min(safeDailyPage * dailyPageSize, dailyRows.length)} dari {dailyRows.length} siswa
+                                </span>
+                            </div>
+                            <div className={styles.paginationBtns}>
+                                <Button
+                                    variant="secondary"
+                                    onClick={() => setDailyPage((p) => Math.max(1, p - 1))}
+                                    disabled={safeDailyPage <= 1}
+                                >
+                                    {t.common.previous}
+                                </Button>
+                                <span className={styles.pageIndicator}>
+                                    {safeDailyPage} / {totalDailyPages}
+                                </span>
+                                <Button
+                                    variant="secondary"
+                                    onClick={() => setDailyPage((p) => Math.min(totalDailyPages, p + 1))}
+                                    disabled={safeDailyPage >= totalDailyPages}
+                                >
+                                    {t.common.next}
+                                </Button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             )}
@@ -1702,172 +2193,537 @@ export default function FaceAttendancePage() {
                     </div>
 
                     <div className={styles.cardBody}>
-                        <div className={styles.filtersBar}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        {/* Multi-Filter Panel */}
+                        <div className={styles.filtersGrid}>
+                            <div className={styles.filtersRow}>
+                                <div className={styles.filterPills}>
+                                    <button
+                                        type="button"
+                                        className={`${styles.filterPill} ${recapPreset === 'TODAY' ? styles.filterPillActive : ''}`}
+                                        onClick={() => {
+                                            setRecapPreset('TODAY');
+                                            setRecapStart(todayDate);
+                                            setRecapEnd(todayDate);
+                                        }}
+                                    >
+                                        Hari Ini
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`${styles.filterPill} ${recapPreset === 'WEEK' ? styles.filterPillActive : ''}`}
+                                        onClick={() => {
+                                            const d = new Date();
+                                            d.setDate(d.getDate() - 6);
+                                            setRecapPreset('WEEK');
+                                            setRecapStart(getLocalDateStr(d));
+                                            setRecapEnd(todayDate);
+                                        }}
+                                    >
+                                        7 Hari
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`${styles.filterPill} ${recapPreset === 'MONTH' ? styles.filterPillActive : ''}`}
+                                        onClick={() => {
+                                            setRecapPreset('MONTH');
+                                            setRecapStart(getMonthStartStr());
+                                            setRecapEnd(todayDate);
+                                        }}
+                                    >
+                                        Bulan Ini
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`${styles.filterPill} ${recapPreset === 'PREV_MONTH' ? styles.filterPillActive : ''}`}
+                                        onClick={() => {
+                                            const now = new Date();
+                                            const firstPrev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+                                            const lastPrev = new Date(now.getFullYear(), now.getMonth(), 0);
+                                            setRecapPreset('PREV_MONTH');
+                                            setRecapStart(getLocalDateStr(firstPrev));
+                                            setRecapEnd(getLocalDateStr(lastPrev));
+                                        }}
+                                    >
+                                        Bulan Lalu
+                                    </button>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                    <input
+                                        type="date"
+                                        className={styles.inputControl}
+                                        value={recapStart}
+                                        onChange={(e) => {
+                                            setRecapPreset('CUSTOM');
+                                            setRecapStart(e.target.value);
+                                        }}
+                                    />
+                                    <span className={styles.itemMeta}>s/d</span>
+                                    <input
+                                        type="date"
+                                        className={styles.inputControl}
+                                        value={recapEnd}
+                                        onChange={(e) => {
+                                            setRecapPreset('CUSTOM');
+                                            setRecapEnd(e.target.value);
+                                        }}
+                                    />
+                                </div>
+
                                 <input
-                                    type="date"
+                                    type="month"
                                     className={styles.inputControl}
-                                    value={recapStart}
-                                    onChange={(e) => setRecapStart(e.target.value)}
-                                />
-                                <span className={styles.itemMeta}>s/d</span>
-                                <input
-                                    type="date"
-                                    className={styles.inputControl}
-                                    value={recapEnd}
-                                    onChange={(e) => setRecapEnd(e.target.value)}
+                                    title="Pilih Bulan Cepat"
+                                    value={recapStart.slice(0, 7)}
+                                    onChange={(e) => {
+                                        if (!e.target.value) return;
+                                        const [yy, mm] = e.target.value.split('-').map(Number);
+                                        const first = new Date(yy, mm - 1, 1);
+                                        const last = new Date(yy, mm, 0);
+                                        setRecapPreset('CUSTOM');
+                                        setRecapStart(getLocalDateStr(first));
+                                        setRecapEnd(getLocalDateStr(last));
+                                    }}
                                 />
                             </div>
-                            <div className={styles.filterPills}>
-                                <button
-                                    type="button"
-                                    className={styles.filterPill}
-                                    onClick={() => { setRecapStart(todayDate); setRecapEnd(todayDate); }}
+
+                            <div className={styles.filtersRow}>
+                                <input
+                                    type="text"
+                                    className={styles.inputControl}
+                                    placeholder="Cari nama / ID anggota..."
+                                    value={recapSearch}
+                                    onChange={(e) => setRecapSearch(e.target.value)}
+                                    style={{ flex: 1, minWidth: '160px' }}
+                                />
+                                <select
+                                    className={styles.selectControl}
+                                    value={recapDivision}
+                                    onChange={(e) => setRecapDivision(e.target.value)}
                                 >
-                                    Hari Ini
-                                </button>
-                                <button
-                                    type="button"
-                                    className={styles.filterPill}
-                                    onClick={() => {
-                                        const d = new Date();
-                                        d.setDate(d.getDate() - 6);
-                                        setRecapStart(getLocalDateStr(d));
-                                        setRecapEnd(todayDate);
+                                    <option value="">Semua Divisi</option>
+                                    {divisions.map((div) => (
+                                        <option key={div} value={div}>{div}</option>
+                                    ))}
+                                </select>
+                                <select
+                                    className={styles.selectControl}
+                                    value={recapCategory}
+                                    onChange={(e) => setRecapCategory(e.target.value as any)}
+                                >
+                                    <option value="ALL">Semua Kategori</option>
+                                    <option value="HIGH">Kehadiran ≥ 80%</option>
+                                    <option value="LOW">Perlu Perhatian (&lt; 80%)</option>
+                                    <option value="PERFECT">Sempurna (100% &amp; 0 Telat)</option>
+                                    <option value="LATE">Pernah Terlambat</option>
+                                    <option value="ALPA">Pernah Alpa</option>
+                                    <option value="LEAVE">Pernah Izin / Sakit</option>
+                                </select>
+                                <select
+                                    className={styles.selectControl}
+                                    value={recapSort}
+                                    onChange={(e) => setRecapSort(e.target.value as any)}
+                                >
+                                    <option value="PCT_DESC">Urut: % Hadir Tertinggi</option>
+                                    <option value="PCT_ASC">Urut: % Hadir Terendah</option>
+                                    <option value="LATE_DESC">Urut: Terlambat Terbanyak</option>
+                                    <option value="ALPA_DESC">Urut: Alpa Terbanyak</option>
+                                    <option value="HOURS_DESC">Urut: Total Jam Tertinggi</option>
+                                    <option value="NAME_ASC">Urut: Nama (A-Z)</option>
+                                </select>
+                                {(recapDivision || recapCategory !== 'ALL' || recapSearch) && (
+                                    <button
+                                        type="button"
+                                        className={styles.filterPill}
+                                        onClick={() => {
+                                            setRecapDivision('');
+                                            setRecapCategory('ALL');
+                                            setRecapSearch('');
+                                        }}
+                                    >
+                                        Reset Filter
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Period Executive Summary */}
+                        <div className={styles.recapSummaryGrid}>
+                            <div className={styles.recapSummaryCard}>
+                                <span className={styles.recapSummaryLabel}>Rata-rata Kehadiran</span>
+                                <span
+                                    className={styles.recapSummaryValue}
+                                    style={{
+                                        color:
+                                            recapSummary.avgPct >= 80
+                                                ? 'var(--color-success)'
+                                                : recapSummary.avgPct >= 50
+                                                  ? '#d97706'
+                                                  : 'var(--color-danger)',
                                     }}
                                 >
-                                    7 Hari
-                                </button>
-                                <button
-                                    type="button"
-                                    className={styles.filterPill}
-                                    onClick={() => { setRecapStart(getMonthStartStr()); setRecapEnd(todayDate); }}
-                                >
-                                    Bulan Ini
-                                </button>
+                                    {recapSummary.avgPct}%
+                                </span>
+                                <span className={styles.recapSummarySub}>
+                                    {recapRows.length} anggota • {recapPeriodRecords.length === 0 ? 0 : activeDatesCount} hari aktif
+                                </span>
                             </div>
-                            <input
-                                type="text"
-                                className={styles.inputControl}
-                                placeholder="Cari nama / ID..."
-                                value={recapSearch}
-                                onChange={(e) => setRecapSearch(e.target.value)}
-                                style={{ flex: 1, minWidth: '150px' }}
-                            />
-                            <select
-                                className={styles.selectControl}
-                                value={recapDivision}
-                                onChange={(e) => setRecapDivision(e.target.value)}
+                            <div className={styles.recapSummaryCard}>
+                                <span className={styles.recapSummaryLabel}>Total Kehadiran</span>
+                                <span className={styles.recapSummaryValue} style={{ color: 'var(--color-success)' }}>
+                                    {recapSummary.totalHadir + recapSummary.totalLate}
+                                </span>
+                                <span className={styles.recapSummarySub}>
+                                    {recapSummary.totalHadir} tepat waktu • {recapSummary.totalLate} telat
+                                </span>
+                            </div>
+                            <div className={styles.recapSummaryCard}>
+                                <span className={styles.recapSummaryLabel}>Tidak Hadir</span>
+                                <span className={styles.recapSummaryValue} style={{ color: recapSummary.totalAlpa > 0 ? 'var(--color-danger)' : 'var(--color-text-main)' }}>
+                                    {recapSummary.totalLeave + recapSummary.totalAlpa}
+                                </span>
+                                <span className={styles.recapSummarySub}>
+                                    {recapSummary.totalLeave} izin/sakit • {recapSummary.totalAlpa} alpa
+                                </span>
+                            </div>
+                            <div className={styles.recapSummaryCard}>
+                                <span className={styles.recapSummaryLabel}>Total Jam Hadir</span>
+                                <span className={styles.recapSummaryValue}>
+                                    {formatDurationMinutes(recapSummary.totalMinutes)}
+                                </span>
+                                <span className={styles.recapSummarySub}>
+                                    Akumulasi telat: {recapSummary.totalLateMins} menit
+                                </span>
+                            </div>
+                        </div>
+
+                        {/* Recap View Switcher (Division Percentage First) */}
+                        <div className={styles.recapSubTabs}>
+                            <button
+                                type="button"
+                                className={`${styles.recapSubTab} ${recapView === 'DIVISION' ? styles.recapSubTabActive : ''}`}
+                                onClick={() => setRecapView('DIVISION')}
                             >
-                                <option value="">Semua Divisi</option>
-                                {divisions.map((div) => (
-                                    <option key={div} value={div}>{div}</option>
-                                ))}
-                            </select>
+                                <FileSpreadsheet size={14} /> Per Divisi ({divisionRecapRows.length})
+                            </button>
+                            <button
+                                type="button"
+                                className={`${styles.recapSubTab} ${recapView === 'MEMBER' ? styles.recapSubTabActive : ''}`}
+                                onClick={() => setRecapView('MEMBER')}
+                            >
+                                <Users size={14} /> Per Anggota ({recapRows.length})
+                            </button>
+                            <button
+                                type="button"
+                                className={`${styles.recapSubTab} ${recapView === 'DATE' ? styles.recapSubTabActive : ''}`}
+                                onClick={() => setRecapView('DATE')}
+                            >
+                                <CalendarDays size={14} /> Per Tanggal ({dateRecapRows.length})
+                            </button>
                         </div>
 
-                        <div className={styles.itemMeta}>
-                            Periode <strong>{recapStart}</strong> s/d <strong>{recapEnd}</strong> • Hari presensi tercatat:{' '}
-                            <strong>{recapPeriodRecords.length === 0 ? 0 : activeDatesCount} hari</strong>
-                        </div>
-
-                        {/* Mobile Recap Cards */}
-                        <div className={styles.mobileCards}>
-                            {recapRows.length === 0 ? (
-                                <div className={styles.emptyState}>Tidak ada data anggota.</div>
-                            ) : (
-                                recapRows.map((row) => (
-                                    <div key={`recap-card-${row.member.id}`} className={styles.mobileRecordCard}>
-                                        <div className={styles.mobileRecordTop}>
-                                            <div>
-                                                <div className={styles.itemName}>{row.member.name}</div>
-                                                <div className={styles.itemMeta}>{row.member.division} • Total Jam: {formatDurationMinutes(row.totalWorkMinutes)}</div>
-                                            </div>
-                                            <strong style={{ fontSize: '0.95rem', color: row.attendancePct >= 80 ? 'var(--color-success)' : row.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
-                                                {row.attendancePct}%
-                                            </strong>
-                                        </div>
-                                        <div className={styles.filterPills}>
-                                            <span className={`${styles.statusBadge} ${styles.badgeHadir}`}>Hadir: {row.hadir}</span>
-                                            <span className={`${styles.statusBadge} ${styles.badgeTerlambat}`}>
-                                                Telat: {row.terlambat} {row.totalLateMinutes > 0 ? `(${row.totalLateMinutes}m)` : ''}
-                                            </span>
-                                            <span className={`${styles.statusBadge} ${styles.badgeIzin}`}>Izin: {row.izin}</span>
-                                            <span className={`${styles.statusBadge} ${styles.badgeSakit}`}>Sakit: {row.sakit}</span>
-                                            <span className={`${styles.statusBadge} ${styles.badgeAlpa}`}>Alpa: {row.alpa}</span>
-                                        </div>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-
-                        {/* Desktop Recap Table */}
-                        <div className={styles.desktopTableWrap}>
-                            <table className={styles.table}>
-                                <thead>
-                                    <tr>
-                                        <th>Anggota</th>
-                                        <th>Divisi</th>
-                                        <th>Hadir</th>
-                                        <th>Terlambat</th>
-                                        <th>Izin</th>
-                                        <th>Sakit</th>
-                                        <th>Alpa</th>
-                                        <th>Total Jam</th>
-                                        <th>Kehadiran</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
+                        {/* VIEW 1: PER MEMBER */}
+                        {recapView === 'MEMBER' && (
+                            <>
+                                {/* Mobile Recap Cards */}
+                                <div className={styles.mobileCards}>
                                     {recapRows.length === 0 ? (
-                                        <tr>
-                                            <td colSpan={9} className={styles.emptyState}>Tidak ada data anggota.</td>
-                                        </tr>
+                                        <div className={styles.emptyState}>Tidak ada anggota yang sesuai filter.</div>
                                     ) : (
-                                        recapRows.map((row) => {
-                                            const barColor =
-                                                row.attendancePct >= 80
-                                                    ? 'var(--color-success)'
-                                                    : row.attendancePct >= 50
-                                                      ? '#f59e0b'
-                                                      : 'var(--color-danger)';
-                                            return (
-                                                <tr key={`recap-row-${row.member.id}`}>
-                                                    <td>
-                                                        <div style={{ fontWeight: 700 }}>{row.member.name}</div>
-                                                        <div className={styles.itemMeta}>{row.member.id}</div>
-                                                    </td>
-                                                    <td>{row.member.division}</td>
-                                                    <td style={{ fontWeight: 700, color: 'var(--color-success)' }}>{row.hadir}</td>
-                                                    <td>
-                                                        <span style={{ fontWeight: 700, color: row.terlambat > 0 ? '#d97706' : 'inherit' }}>
-                                                            {row.terlambat}
-                                                        </span>
-                                                        {row.totalLateMinutes > 0 && (
-                                                            <div className={styles.itemMeta}>{row.totalLateMinutes} mnt</div>
-                                                        )}
-                                                    </td>
-                                                    <td>{row.izin}</td>
-                                                    <td>{row.sakit}</td>
-                                                    <td style={{ color: row.alpa > 0 ? 'var(--color-danger)' : 'inherit', fontWeight: row.alpa > 0 ? 700 : 400 }}>{row.alpa}</td>
-                                                    <td>{formatDurationMinutes(row.totalWorkMinutes)}</td>
-                                                    <td>
-                                                        <div className={styles.progressWrap}>
-                                                            <div className={styles.progressBar}>
-                                                                <div
-                                                                    className={styles.progressFill}
-                                                                    style={{ width: `${row.attendancePct}%`, background: barColor }}
-                                                                />
-                                                            </div>
-                                                            <strong style={{ fontSize: '0.8rem' }}>{row.attendancePct}%</strong>
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })
+                                        recapRows.map((row) => (
+                                            <div key={`recap-card-${row.member.id}`} className={styles.mobileRecordCard}>
+                                                <div className={styles.mobileRecordTop}>
+                                                    <div>
+                                                        <div className={styles.itemName}>{row.member.name}</div>
+                                                        <div className={styles.itemMeta}>{row.member.division} • Total Jam: {formatDurationMinutes(row.totalWorkMinutes)}</div>
+                                                    </div>
+                                                    <strong style={{ fontSize: '0.95rem', color: row.attendancePct >= 80 ? 'var(--color-success)' : row.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
+                                                        {row.attendancePct}%
+                                                    </strong>
+                                                </div>
+                                                <div className={styles.filterPills}>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeHadir}`}>Hadir: {row.hadir}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeTerlambat}`}>
+                                                        Telat: {row.terlambat} {row.totalLateMinutes > 0 ? `(${row.totalLateMinutes}m)` : ''}
+                                                    </span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeIzin}`}>Izin: {row.izin}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeSakit}`}>Sakit: {row.sakit}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeAlpa}`}>Alpa: {row.alpa}</span>
+                                                </div>
+                                            </div>
+                                        ))
                                     )}
-                                </tbody>
-                            </table>
-                        </div>
+                                </div>
+
+                                {/* Desktop Recap Table */}
+                                <div className={styles.desktopTableWrap}>
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th>Anggota</th>
+                                                <th>Divisi</th>
+                                                <th>Hadir</th>
+                                                <th>Terlambat</th>
+                                                <th>Izin</th>
+                                                <th>Sakit</th>
+                                                <th>Alpa</th>
+                                                <th>Total Jam</th>
+                                                <th>Kehadiran</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {recapRows.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan={9} className={styles.emptyState}>Tidak ada anggota yang sesuai filter.</td>
+                                                </tr>
+                                            ) : (
+                                                recapRows.map((row) => {
+                                                    const barColor =
+                                                        row.attendancePct >= 80
+                                                            ? 'var(--color-success)'
+                                                            : row.attendancePct >= 50
+                                                              ? '#f59e0b'
+                                                              : 'var(--color-danger)';
+                                                    return (
+                                                        <tr key={`recap-row-${row.member.id}`}>
+                                                            <td>
+                                                                <div style={{ fontWeight: 700 }}>{row.member.name}</div>
+                                                                <div className={styles.itemMeta}>{row.member.id}</div>
+                                                            </td>
+                                                            <td>{row.member.division}</td>
+                                                            <td style={{ fontWeight: 700, color: 'var(--color-success)' }}>{row.hadir}</td>
+                                                            <td>
+                                                                <span style={{ fontWeight: 700, color: row.terlambat > 0 ? '#d97706' : 'inherit' }}>
+                                                                    {row.terlambat}
+                                                                </span>
+                                                                {row.totalLateMinutes > 0 && (
+                                                                    <div className={styles.itemMeta}>{row.totalLateMinutes} mnt</div>
+                                                                )}
+                                                            </td>
+                                                            <td>{row.izin}</td>
+                                                            <td>{row.sakit}</td>
+                                                            <td style={{ color: row.alpa > 0 ? 'var(--color-danger)' : 'inherit', fontWeight: row.alpa > 0 ? 700 : 400 }}>{row.alpa}</td>
+                                                            <td>{formatDurationMinutes(row.totalWorkMinutes)}</td>
+                                                            <td>
+                                                                <div className={styles.progressWrap}>
+                                                                    <div className={styles.progressBar}>
+                                                                        <div
+                                                                            className={styles.progressFill}
+                                                                            style={{ width: `${row.attendancePct}%`, background: barColor }}
+                                                                        />
+                                                                    </div>
+                                                                    <strong style={{ fontSize: '0.8rem' }}>{row.attendancePct}%</strong>
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </>
+                        )}
+
+                        {/* VIEW 2: PER DIVISION */}
+                        {recapView === 'DIVISION' && (
+                            <>
+                                <div className={styles.mobileCards}>
+                                    {divisionRecapRows.length === 0 ? (
+                                        <div className={styles.emptyState}>Belum ada data divisi.</div>
+                                    ) : (
+                                        divisionRecapRows.map((d) => (
+                                            <div key={`div-card-${d.division}`} className={styles.mobileRecordCard}>
+                                                <div className={styles.mobileRecordTop}>
+                                                    <div>
+                                                        <div className={styles.itemName}>{d.division}</div>
+                                                        <div className={styles.itemMeta}>{d.memberCount} anggota • Tepat waktu: {d.onTimePct}% • Total Jam: {formatDurationMinutes(d.totalWorkMinutes)}</div>
+                                                    </div>
+                                                    <strong style={{ fontSize: '0.95rem', color: d.attendancePct >= 80 ? 'var(--color-success)' : d.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
+                                                        {d.attendancePct}%
+                                                    </strong>
+                                                </div>
+                                                <div className={styles.filterPills}>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeHadir}`}>Hadir: {d.hadir}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeTerlambat}`}>Telat: {d.terlambat}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeIzin}`}>Izin: {d.izin}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeSakit}`}>Sakit: {d.sakit}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeAlpa}`}>Alpa: {d.alpa}</span>
+                                                </div>
+                                                <div className={styles.progressBar}>
+                                                    <div
+                                                        className={styles.progressFill}
+                                                        style={{
+                                                            width: `${d.attendancePct}%`,
+                                                            background:
+                                                                d.attendancePct >= 80
+                                                                    ? 'var(--color-success)'
+                                                                    : d.attendancePct >= 50
+                                                                      ? '#f59e0b'
+                                                                      : 'var(--color-danger)',
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+
+                                <div className={styles.desktopTableWrap}>
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th>Divisi</th>
+                                                <th>Anggota</th>
+                                                <th>Hadir</th>
+                                                <th>Terlambat</th>
+                                                <th>Izin</th>
+                                                <th>Sakit</th>
+                                                <th>Alpa</th>
+                                                <th>Total Jam</th>
+                                                <th>Tepat Waktu</th>
+                                                <th>Kehadiran Divisi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {divisionRecapRows.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan={10} className={styles.emptyState}>Belum ada data divisi.</td>
+                                                </tr>
+                                            ) : (
+                                                divisionRecapRows.map((d) => {
+                                                    const barColor =
+                                                        d.attendancePct >= 80
+                                                            ? 'var(--color-success)'
+                                                            : d.attendancePct >= 50
+                                                              ? '#f59e0b'
+                                                              : 'var(--color-danger)';
+                                                    return (
+                                                        <tr key={`div-row-${d.division}`}>
+                                                            <td style={{ fontWeight: 700 }}>{d.division}</td>
+                                                            <td>{d.memberCount}</td>
+                                                            <td style={{ fontWeight: 700, color: 'var(--color-success)' }}>{d.hadir}</td>
+                                                            <td>
+                                                                <span style={{ fontWeight: 700, color: d.terlambat > 0 ? '#d97706' : 'inherit' }}>
+                                                                    {d.terlambat}
+                                                                </span>
+                                                                {d.totalLateMinutes > 0 && (
+                                                                    <div className={styles.itemMeta}>{d.totalLateMinutes} mnt</div>
+                                                                )}
+                                                            </td>
+                                                            <td>{d.izin}</td>
+                                                            <td>{d.sakit}</td>
+                                                            <td style={{ color: d.alpa > 0 ? 'var(--color-danger)' : 'inherit', fontWeight: d.alpa > 0 ? 700 : 400 }}>{d.alpa}</td>
+                                                            <td>{formatDurationMinutes(d.totalWorkMinutes)}</td>
+                                                            <td>{d.onTimePct}%</td>
+                                                            <td>
+                                                                <div className={styles.progressWrap}>
+                                                                    <div className={styles.progressBar}>
+                                                                        <div
+                                                                            className={styles.progressFill}
+                                                                            style={{ width: `${d.attendancePct}%`, background: barColor }}
+                                                                        />
+                                                                    </div>
+                                                                    <strong style={{ fontSize: '0.8rem' }}>{d.attendancePct}%</strong>
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </>
+                        )}
+
+                        {/* VIEW 3: PER DATE */}
+                        {recapView === 'DATE' && (
+                            <>
+                                <div className={styles.mobileCards}>
+                                    {dateRecapRows.length === 0 ? (
+                                        <div className={styles.emptyState}>Belum ada catatan presensi pada periode ini.</div>
+                                    ) : (
+                                        dateRecapRows.map((dr) => (
+                                            <div key={`date-card-${dr.date}`} className={styles.mobileRecordCard}>
+                                                <div className={styles.mobileRecordTop}>
+                                                    <div>
+                                                        <div className={styles.itemName}>{dr.date}</div>
+                                                        <div className={styles.itemMeta}>{dr.hadir + dr.terlambat} dari {dr.totalMembers} anggota hadir</div>
+                                                    </div>
+                                                    <strong style={{ fontSize: '0.95rem', color: dr.attendancePct >= 80 ? 'var(--color-success)' : dr.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
+                                                        {dr.attendancePct}%
+                                                    </strong>
+                                                </div>
+                                                <div className={styles.filterPills}>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeHadir}`}>Hadir: {dr.hadir}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeTerlambat}`}>Telat: {dr.terlambat}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeIzin}`}>Izin: {dr.izin}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeSakit}`}>Sakit: {dr.sakit}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeAlpa}`}>Alpa: {dr.alpa}</span>
+                                                    <span className={`${styles.statusBadge} ${styles.badgeBelum}`}>Belum: {dr.belum}</span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+
+                                <div className={styles.desktopTableWrap}>
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th>Tanggal</th>
+                                                <th>Hadir</th>
+                                                <th>Terlambat</th>
+                                                <th>Izin</th>
+                                                <th>Sakit</th>
+                                                <th>Alpa</th>
+                                                <th>Belum Tercatat</th>
+                                                <th>Kehadiran</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {dateRecapRows.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan={8} className={styles.emptyState}>Belum ada catatan presensi pada periode ini.</td>
+                                                </tr>
+                                            ) : (
+                                                dateRecapRows.map((dr) => {
+                                                    const barColor =
+                                                        dr.attendancePct >= 80
+                                                            ? 'var(--color-success)'
+                                                            : dr.attendancePct >= 50
+                                                              ? '#f59e0b'
+                                                              : 'var(--color-danger)';
+                                                    return (
+                                                        <tr key={`date-row-${dr.date}`}>
+                                                            <td style={{ fontWeight: 700 }}>{dr.date}</td>
+                                                            <td style={{ fontWeight: 700, color: 'var(--color-success)' }}>{dr.hadir}</td>
+                                                            <td style={{ fontWeight: 700, color: dr.terlambat > 0 ? '#d97706' : 'inherit' }}>{dr.terlambat}</td>
+                                                            <td>{dr.izin}</td>
+                                                            <td>{dr.sakit}</td>
+                                                            <td style={{ color: dr.alpa > 0 ? 'var(--color-danger)' : 'inherit', fontWeight: dr.alpa > 0 ? 700 : 400 }}>{dr.alpa}</td>
+                                                            <td>{dr.belum}</td>
+                                                            <td>
+                                                                <div className={styles.progressWrap}>
+                                                                    <div className={styles.progressBar}>
+                                                                        <div
+                                                                            className={styles.progressFill}
+                                                                            style={{ width: `${dr.attendancePct}%`, background: barColor }}
+                                                                        />
+                                                                    </div>
+                                                                    <strong style={{ fontSize: '0.8rem' }}>{dr.attendancePct}%</strong>
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </>
+                        )}
                     </div>
                 </div>
             )}

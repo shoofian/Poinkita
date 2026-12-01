@@ -278,7 +278,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
             isOpen={isOpen}
             onClose={onClose}
             title="Pendaftaran Wajah Anggota"
-            maxWidth="540px"
+            maxWidth="820px"
         >
             <div className={styles.wrapper}>
                 <div className={styles.memberBanner}>
@@ -310,113 +310,124 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                     </button>
                 </div>
 
-                {mode === 'CAMERA' ? (
-                    <div className={styles.cameraStage}>
-                        <video
-                            ref={videoRef}
-                            playsInline
-                            muted
-                            className={`${styles.video} ${facingMode === 'user' ? styles.videoMirrored : ''}`}
-                        />
+                <div className={styles.mediaBox}>
+                    {mode === 'CAMERA' ? (
+                        <div className={styles.cameraStage}>
+                            <video
+                                ref={videoRef}
+                                playsInline
+                                muted
+                                className={`${styles.video} ${facingMode === 'user' ? styles.videoMirrored : ''}`}
+                            />
 
-                        <div className={`${styles.guideFrame} ${faceDetected ? styles.guideFrameReady : ''}`} />
+                            <div className={`${styles.guideFrame} ${faceDetected ? styles.guideFrameReady : ''}`} />
 
-                        <div className={styles.cameraOverlayTop}>
-                            <span className={`${styles.pillStatus} ${faceDetected ? styles.pillDetected : ''}`}>
-                                {faceDetected ? (
-                                    <>
-                                        <CheckCircle2 size={14} /> Wajah Terdeteksi ({detectedScore}%)
-                                    </>
+                            <div className={styles.cameraOverlayTop}>
+                                <span className={`${styles.pillStatus} ${faceDetected ? styles.pillDetected : ''}`}>
+                                    {faceDetected ? (
+                                        <>
+                                            <CheckCircle2 size={14} /> Wajah Terdeteksi ({detectedScore}%)
+                                        </>
+                                    ) : (
+                                        <>
+                                            <ScanFace size={14} /> Arahkan wajah ke bingkai
+                                        </>
+                                    )}
+                                </span>
+                                <button
+                                    type="button"
+                                    className={styles.switchCamBtn}
+                                    onClick={() => setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'))}
+                                    title="Ganti Kamera Depan/Belakang"
+                                >
+                                    <RefreshCw size={16} />
+                                </button>
+                            </div>
+
+                            {(isModelLoading || !isCameraReady) && !errorMsg && (
+                                <div className={styles.loadingCenter}>
+                                    <Loader2 size={28} className="animate-spin" />
+                                    <span>{isModelLoading ? 'Memuat model deteksi wajah...' : 'Menyiapkan kamera...'}</span>
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <div style={{ width: '100%' }}>
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                accept="image/*"
+                                style={{ display: 'none' }}
+                                onChange={handleUploadImage}
+                            />
+                            <div className={styles.uploadBox} onClick={() => fileInputRef.current?.click()}>
+                                {uploadedPreview ? (
+                                    <img src={uploadedPreview} alt="Preview wajah" className={styles.uploadPreview} />
                                 ) : (
                                     <>
-                                        <ScanFace size={14} /> Arahkan wajah ke bingkai
+                                        <Upload size={28} color="var(--color-primary)" />
+                                        <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--color-text-main)' }}>
+                                            Pilih Foto Wajah Anggota
+                                        </div>
+                                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+                                            Pastikan wajah menghadap depan, jelas, dan tidak tertutup masker/kacamata gelap.
+                                        </div>
                                     </>
                                 )}
-                            </span>
-                            <button
-                                type="button"
-                                className={styles.switchCamBtn}
-                                onClick={() => setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'))}
-                                title="Ganti Kamera Depan/Belakang"
-                            >
-                                <RefreshCw size={16} />
-                            </button>
-                        </div>
-
-                        {(isModelLoading || !isCameraReady) && !errorMsg && (
-                            <div className={styles.loadingCenter}>
-                                <Loader2 size={28} className="animate-spin" />
-                                <span>{isModelLoading ? 'Memuat model deteksi wajah...' : 'Menyiapkan kamera...'}</span>
+                                {isProcessingUpload && (
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-primary)', fontSize: '0.85rem' }}>
+                                        <Loader2 size={16} className="animate-spin" /> Menganalisis wajah...
+                                    </div>
+                                )}
+                                {uploadedDescriptor && !isProcessingUpload && (
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--color-success)', fontSize: '0.85rem', fontWeight: 600 }}>
+                                        <CheckCircle2 size={16} /> Wajah berhasil diekstrak &amp; siap disimpan
+                                    </div>
+                                )}
                             </div>
-                        )}
+                        </div>
+                    )}
+                </div>
+
+                <div className={styles.sideFooter}>
+                    <div className={styles.desktopTips}>
+                        <span className={styles.desktopTipsTitle}>Panduan Pengambilan Wajah</span>
+                        <span>• Pastikan hanya ada satu wajah menghadap depan di bingkai.</span>
+                        <span>• Pencahayaan merata tanpa bayangan gelap atau silau.</span>
+                        <span>• Sistem otomatis menolak jika wajah sudah terdaftar di anggota lain.</span>
                     </div>
-                ) : (
-                    <div>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept="image/*"
-                            style={{ display: 'none' }}
-                            onChange={handleUploadImage}
-                        />
-                        <div className={styles.uploadBox} onClick={() => fileInputRef.current?.click()}>
-                            {uploadedPreview ? (
-                                <img src={uploadedPreview} alt="Preview wajah" className={styles.uploadPreview} />
+
+                    {errorMsg && <div className={styles.errorBanner}>{errorMsg}</div>}
+
+                    <div className={styles.actionsRow}>
+                        {isEnrolled && (
+                            <Button variant="ghost" onClick={handleRemoveFace} style={{ color: 'var(--color-danger)' }}>
+                                <Trash2 size={16} /> Hapus
+                            </Button>
+                        )}
+                        <div className={styles.rightActions}>
+                            <Button variant="secondary" onClick={onClose}>
+                                Batal
+                            </Button>
+                            {mode === 'CAMERA' ? (
+                                <Button
+                                    variant="primary"
+                                    onClick={handleCaptureAndSave}
+                                    disabled={!isCameraReady || isCapturing}
+                                    isLoading={isCapturing}
+                                >
+                                    <ScanFace size={16} /> {isEnrolled ? 'Perbarui' : 'Simpan Wajah'}
+                                </Button>
                             ) : (
-                                <>
-                                    <Upload size={28} color="var(--color-primary)" />
-                                    <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--color-text-main)' }}>
-                                        Pilih Foto Wajah Anggota
-                                    </div>
-                                    <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-                                        Pastikan wajah menghadap depan, jelas, dan tidak tertutup masker/kacamata gelap.
-                                    </div>
-                                </>
-                            )}
-                            {isProcessingUpload && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-primary)', fontSize: '0.85rem' }}>
-                                    <Loader2 size={16} className="animate-spin" /> Menganalisis wajah...
-                                </div>
-                            )}
-                            {uploadedDescriptor && !isProcessingUpload && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--color-success)', fontSize: '0.85rem', fontWeight: 600 }}>
-                                    <CheckCircle2 size={16} /> Wajah berhasil diekstrak & siap disimpan
-                                </div>
+                                <Button
+                                    variant="primary"
+                                    onClick={handleSaveUpload}
+                                    disabled={!uploadedDescriptor || isProcessingUpload}
+                                >
+                                    <CheckCircle2 size={16} /> Simpan Wajah
+                                </Button>
                             )}
                         </div>
-                    </div>
-                )}
-
-                {errorMsg && <div className={styles.errorBanner}>{errorMsg}</div>}
-
-                <div className={styles.actionsRow}>
-                    {isEnrolled && (
-                        <Button variant="ghost" onClick={handleRemoveFace} style={{ color: 'var(--color-danger)' }}>
-                            <Trash2 size={16} /> Hapus Wajah
-                        </Button>
-                    )}
-                    <div className={styles.rightActions}>
-                        <Button variant="secondary" onClick={onClose}>
-                            Batal
-                        </Button>
-                        {mode === 'CAMERA' ? (
-                            <Button
-                                variant="primary"
-                                onClick={handleCaptureAndSave}
-                                disabled={!isCameraReady || isCapturing}
-                                isLoading={isCapturing}
-                            >
-                                <ScanFace size={16} /> {isEnrolled ? 'Perbarui Wajah' : 'Simpan Wajah'}
-                            </Button>
-                        ) : (
-                            <Button
-                                variant="primary"
-                                onClick={handleSaveUpload}
-                                disabled={!uploadedDescriptor || isProcessingUpload}
-                            >
-                                <CheckCircle2 size={16} /> Simpan Wajah
-                            </Button>
-                        )}
                     </div>
                 </div>
             </div>

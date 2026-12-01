@@ -29,16 +29,16 @@
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     background: var(--color-bg-subtle);
-    padding: 0.9rem;
+    padding: 0.7rem;
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.55rem;
 }
 
 .memberCardTop {
     display: flex;
     align-items: flex-start;
-    gap: 0.75rem;
+    gap: 0.55rem;
 }
 
 .memberCheckbox {
@@ -50,13 +50,13 @@
 }
 
 .memberAvatar {
-    width: 38px;
-    height: 38px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: linear-gradient(135deg, var(--color-primary), #8b5cf6);
     color: white;
     font-weight: 700;
-    font-size: 0.9rem;
+    font-size: 0.82rem;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -140,13 +140,13 @@
 .cardActionBtn {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.4rem 0.65rem;
+    gap: 0.3rem;
+    padding: 0.32rem 0.52rem;
     border-radius: var(--radius-md);
     border: 1px solid var(--color-border);
     background: var(--color-bg-card);
     color: var(--color-text-main);
-    font-size: 0.76rem;
+    font-size: 0.72rem;
     font-weight: 600;
     cursor: pointer;
     transition: background 0.15s ease;
