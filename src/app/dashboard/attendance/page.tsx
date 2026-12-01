@@ -10,7 +10,7 @@ import { FaceEnrollModal } from '@/components/face/FaceEnrollModal';
 import { AttendanceRecord, AttendanceSettings, AttendanceStatus, Member } from '@/lib/store';
 import {
     loadFaceModels,
-    detectSingleFace,
+    detectAllFaces,
     matchFaceDescriptor,
     captureVideoFrame,
 } from '@/lib/faceRecognition';
@@ -20,7 +20,6 @@ import {
     Camera,
     CameraOff,
     RefreshCw,
-    Eye,
     CheckCircle2,
     AlertTriangle,
     Users,
@@ -46,14 +45,6 @@ type ScanMode = 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
 interface ScanToast {
     type: 'success' | 'warning' | 'error';
     message: string;
-}
-
-interface LivenessTracker {
-    memberId: string;
-    maxEar: number;
-    sawOpen: boolean;
-    sawBlink: boolean;
-    expiresAt: number;
 }
 
 function getLocalDateStr(d: Date = new Date()): string {
@@ -152,7 +143,6 @@ export default function FaceAttendancePage() {
     // Scan / Camera state
     const [scanMode, setScanMode] = useState<ScanMode>('AUTO');
     const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-    const [livenessEnabled, setLivenessEnabled] = useState(true);
     const [saveEvidence, setSaveEvidence] = useState(true);
     const [isKioskMode, setIsKioskMode] = useState(false);
     const [isCameraActive, setIsCameraActive] = useState(false);
@@ -214,7 +204,7 @@ export default function FaceAttendancePage() {
     const toastTimerRef = useRef<number | null>(null);
 
     const cooldownMapRef = useRef<Map<string, number>>(new Map());
-    const livenessRef = useRef<LivenessTracker | null>(null);
+    const localWindowDoneRef = useRef<Map<string, { label: string; time: string }>>(new Map());
 
     const latestRef = useRef({
         members,
@@ -223,7 +213,6 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
-        livenessEnabled,
         saveEvidence,
         facingMode,
         currentUser,
@@ -237,7 +226,6 @@ export default function FaceAttendancePage() {
             attendanceRecords,
             attendanceSettings,
             scanMode,
-            livenessEnabled,
             saveEvidence,
             facingMode,
             currentUser,
@@ -249,7 +237,6 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
-        livenessEnabled,
         saveEvidence,
         facingMode,
         currentUser,
@@ -291,7 +278,6 @@ export default function FaceAttendancePage() {
             const ctx = canvasRef.current.getContext('2d');
             ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
         }
-        livenessRef.current = null;
         setIsCameraReady(false);
         setHudStatus({ tone: 'neutral', text: 'Kamera dijeda' });
     }, []);
@@ -466,6 +452,10 @@ export default function FaceAttendancePage() {
                 );
 
                 cooldownMapRef.current.set(member.id, nowMs);
+                localWindowDoneRef.current.set(`${member.id}:${dateStr}:CHECK_IN`, {
+                    label: 'Sudah Presensi Masuk',
+                    time: formatTimeHHMM(now.toISOString()),
+                });
                 playSuccessBeep();
 
                 const timeLabel = formatTimeHHMM(now.toISOString());
@@ -536,6 +526,10 @@ export default function FaceAttendancePage() {
             applyOptionalPointRule(member, cfg.checkOutRuleId, evidencePhoto);
 
             cooldownMapRef.current.set(member.id, nowMs);
+            localWindowDoneRef.current.set(`${member.id}:${dateStr}:CHECK_OUT`, {
+                label: 'Sudah Presensi Pulang',
+                time: formatTimeHHMM(now.toISOString()),
+            });
             playSuccessBeep();
 
             const durationMins = getDurationMinutes(existing?.checkInTime, now.toISOString());
@@ -550,10 +544,12 @@ export default function FaceAttendancePage() {
         [upsertAttendanceRecord, applyOptionalPointRule, showToast]
     );
 
-    const drawOverlayBox = (
-        box: { x: number; y: number; width: number; height: number } | null,
-        label: string,
-        color: string
+    const drawOverlayBoxes = (
+        items: Array<{
+            box: { x: number; y: number; width: number; height: number };
+            label: string;
+            color: string;
+        }>
     ) => {
         const canvas = canvasRef.current;
         const video = videoRef.current;
@@ -568,46 +564,116 @@ export default function FaceAttendancePage() {
         if (!ctx) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-        if (!box) return;
+        if (items.length === 0) return;
 
         const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
         const offsetX = (canvas.width - video.videoWidth * scale) / 2;
         const offsetY = (canvas.height - video.videoHeight * scale) / 2;
 
-        let drawX = box.x * scale + offsetX;
-        const drawY = box.y * scale + offsetY;
-        const drawW = box.width * scale;
-        const drawH = box.height * scale;
+        items.forEach(({ box, label, color }) => {
+            let drawX = box.x * scale + offsetX;
+            const drawY = box.y * scale + offsetY;
+            const drawW = box.width * scale;
+            const drawH = box.height * scale;
 
-        if (latestRef.current.facingMode === 'user') {
-            drawX = canvas.width - drawX - drawW;
-        }
+            if (latestRef.current.facingMode === 'user') {
+                drawX = canvas.width - drawX - drawW;
+            }
 
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.roundRect(drawX, drawY, drawW, drawH, 12);
-        ctx.stroke();
-
-        if (label) {
-            ctx.font = '600 13px sans-serif';
-            const textWidth = ctx.measureText(label).width;
-            const pillW = textWidth + 16;
-            const pillH = 26;
-            const pillX = Math.max(8, Math.min(canvas.width - pillW - 8, drawX));
-            const pillY = Math.max(8, drawY - pillH - 6);
-
-            ctx.fillStyle = color;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.roundRect(pillX, pillY, pillW, pillH, 8);
-            ctx.fill();
+            ctx.roundRect(drawX, drawY, drawW, drawH, 12);
+            ctx.stroke();
 
-            ctx.fillStyle = '#ffffff';
-            ctx.fillText(label, pillX + 8, pillY + 17);
-        }
+            if (label) {
+                ctx.font = '600 12px sans-serif';
+                const textWidth = ctx.measureText(label).width;
+                const pillW = textWidth + 16;
+                const pillH = 24;
+                const pillX = Math.max(8, Math.min(canvas.width - pillW - 8, drawX));
+                const pillY = Math.max(8, drawY - pillH - 6);
+
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.roundRect(pillX, pillY, pillW, pillH, 8);
+                ctx.fill();
+
+                ctx.fillStyle = '#ffffff';
+                ctx.fillText(label, pillX + 8, pillY + 16);
+            }
+        });
     };
 
-    // Continuous face recognition loop
+    const getMemberWindowStatus = (
+        memberId: string,
+        mode: ScanMode,
+        records: AttendanceRecord[],
+        cfg: AttendanceSettings,
+        now: Date
+    ): { alreadyDone: boolean; label: string; time: string } | null => {
+        const dateStr = getLocalDateStr(now);
+        const recordId = `ATT__${memberId}__${dateStr}`;
+        const existing = records.find(
+            (r) => r.id === recordId || (r.memberId === memberId && r.date === dateStr)
+        );
+
+        if (mode === 'CHECK_IN') {
+            if (existing?.checkInTime) {
+                return {
+                    alreadyDone: true,
+                    label: 'Sudah Presensi Masuk',
+                    time: formatTimeHHMM(existing.checkInTime),
+                };
+            }
+            const localCheckIn = localWindowDoneRef.current.get(`${memberId}:${dateStr}:CHECK_IN`);
+            if (localCheckIn) return { alreadyDone: true, ...localCheckIn };
+            return null;
+        }
+
+        if (mode === 'CHECK_OUT') {
+            if (existing?.checkOutTime) {
+                return {
+                    alreadyDone: true,
+                    label: 'Sudah Presensi Pulang',
+                    time: formatTimeHHMM(existing.checkOutTime),
+                };
+            }
+            const localCheckOut = localWindowDoneRef.current.get(`${memberId}:${dateStr}:CHECK_OUT`);
+            if (localCheckOut) return { alreadyDone: true, ...localCheckOut };
+            return null;
+        }
+
+        // AUTO mode
+        if (existing?.checkInTime && existing?.checkOutTime) {
+            return {
+                alreadyDone: true,
+                label: 'Sudah Presensi Hari Ini',
+                time: formatTimeHHMM(existing.checkOutTime),
+            };
+        }
+        const localCheckOut = localWindowDoneRef.current.get(`${memberId}:${dateStr}:CHECK_OUT`);
+        if (localCheckOut) return { alreadyDone: true, ...localCheckOut };
+
+        if (existing?.checkInTime && !existing?.checkOutTime) {
+            const elapsedMins = Math.floor((now.getTime() - new Date(existing.checkInTime).getTime()) / 60000);
+            const minInterval = Number(cfg.minCheckoutIntervalMinutes) || 0;
+            if (elapsedMins < minInterval) {
+                return {
+                    alreadyDone: true,
+                    label: 'Sudah Presensi Masuk',
+                    time: formatTimeHHMM(existing.checkInTime),
+                };
+            }
+            return null;
+        }
+
+        const localCheckIn = localWindowDoneRef.current.get(`${memberId}:${dateStr}:CHECK_IN`);
+        if (localCheckIn) return { alreadyDone: true, ...localCheckIn };
+        return null;
+    };
+
+    // Continuous multi-face recognition loop
     useEffect(() => {
         if (!isCameraActive || !isCameraReady || activeTab !== 'SCAN') return;
         let cancelled = false;
@@ -618,76 +684,120 @@ export default function FaceAttendancePage() {
 
             if (video && video.readyState >= 2) {
                 try {
-                    const detection = await detectSingleFace(video, {
-                        inputSize: 320,
-                        scoreThreshold: 0.5,
+                    const detections = await detectAllFaces(video, {
+                        inputSize: 416,
+                        scoreThreshold: 0.48,
                     });
 
                     if (cancelled) return;
 
-                    if (!detection) {
-                        drawOverlayBox(null, '', '#3b82f6');
-                        if (livenessRef.current && Date.now() > livenessRef.current.expiresAt) {
-                            livenessRef.current = null;
-                        }
+                    if (detections.length === 0) {
+                        drawOverlayBoxes([]);
                         setHudStatus({ tone: 'neutral', text: 'Arahkan wajah ke kamera...' });
                     } else {
-                        const enrolled = latestRef.current.members.filter(
+                        const {
+                            members: currMembers,
+                            attendanceRecords: currRecords,
+                            attendanceSettings: cfg,
+                            scanMode: mode,
+                        } = latestRef.current;
+
+                        const enrolled = currMembers.filter(
                             (m) => Array.isArray(m.faceDescriptor) && m.faceDescriptor.length === 128
                         );
-                        const match = matchFaceDescriptor(detection.descriptor, enrolled, 0.48);
 
-                        if (!match) {
-                            livenessRef.current = null;
-                            drawOverlayBox(detection.box, 'Wajah Belum Terdaftar', '#f59e0b');
-                            setHudStatus({ tone: 'warning', text: 'Wajah belum terdaftar di database' });
-                        } else {
-                            const { member, confidence } = match;
-                            const now = Date.now();
-                            const lastTime = cooldownMapRef.current.get(member.id) || 0;
+                        const now = new Date();
+                        const nowMs = now.getTime();
+                        const overlayItems: Array<{
+                            box: { x: number; y: number; width: number; height: number };
+                            label: string;
+                            color: string;
+                        }> = [];
 
-                            if (now - lastTime < 5000) {
-                                drawOverlayBox(detection.box, `${member.name} ✓`, '#10b981');
-                            } else if (!latestRef.current.livenessEnabled) {
-                                drawOverlayBox(detection.box, `${member.name} (${confidence}%)`, '#10b981');
-                                processFaceMatch(member, confidence);
-                            } else {
-                                const currentEar = detection.ear;
-                                let tracker = livenessRef.current;
-                                if (!tracker || tracker.memberId !== member.id || now > tracker.expiresAt) {
-                                    tracker = {
-                                        memberId: member.id,
-                                        maxEar: currentEar,
-                                        sawOpen: currentEar >= 0.21,
-                                        sawBlink: false,
-                                        expiresAt: now + 6000,
-                                    };
-                                    livenessRef.current = tracker;
-                                } else {
-                                    tracker.maxEar = Math.max(tracker.maxEar, currentEar);
-                                    if (currentEar >= 0.22) {
-                                        tracker.sawOpen = true;
-                                    }
-                                    const blinked =
-                                        currentEar < 0.205 ||
-                                        (tracker.sawOpen && tracker.maxEar - currentEar >= 0.048 && currentEar < 0.24);
-                                    if (blinked) {
-                                        tracker.sawBlink = true;
-                                    }
-                                }
+                        let newlyRecordedCount = 0;
+                        let alreadyDoneCount = 0;
+                        let unknownCount = 0;
+                        const seenMemberIdsThisFrame = new Set<string>();
 
-                                if (tracker.sawOpen && tracker.sawBlink) {
-                                    livenessRef.current = null;
-                                    drawOverlayBox(detection.box, `${member.name} ✓`, '#10b981');
-                                    processFaceMatch(member, confidence);
-                                } else {
-                                    drawOverlayBox(detection.box, `${member.name} — Berkedip 1x`, '#3b82f6');
-                                    setHudStatus({
-                                        tone: 'liveness',
-                                        text: `${member.name} terdeteksi — silakan berkedip`,
-                                    });
-                                }
+                        detections.forEach((detection) => {
+                            const match = matchFaceDescriptor(detection.descriptor, enrolled, 0.48);
+
+                            if (!match) {
+                                unknownCount++;
+                                overlayItems.push({
+                                    box: detection.box,
+                                    label: 'Wajah Belum Terdaftar',
+                                    color: '#f59e0b',
+                                });
+                                return;
                             }
+
+                            const { member, confidence } = match;
+                            if (seenMemberIdsThisFrame.has(member.id)) {
+                                overlayItems.push({
+                                    box: detection.box,
+                                    label: `${member.name} ✓`,
+                                    color: '#10b981',
+                                });
+                                return;
+                            }
+                            seenMemberIdsThisFrame.add(member.id);
+
+                            const lastTime = cooldownMapRef.current.get(member.id) || 0;
+                            if (nowMs - lastTime < 5000) {
+                                overlayItems.push({
+                                    box: detection.box,
+                                    label: `${member.name} • Sudah Presensi ✓`,
+                                    color: '#10b981',
+                                });
+                                alreadyDoneCount++;
+                                return;
+                            }
+
+                            const windowState = getMemberWindowStatus(member.id, mode, currRecords, cfg, now);
+                            if (windowState?.alreadyDone) {
+                                alreadyDoneCount++;
+                                overlayItems.push({
+                                    box: detection.box,
+                                    label: `${member.name} • ${windowState.label} (${windowState.time})`,
+                                    color: '#0ea5e9',
+                                });
+                                return;
+                            }
+
+                            // Eligible for check-in or check-out right now
+                            newlyRecordedCount++;
+                            overlayItems.push({
+                                box: detection.box,
+                                label: `${member.name} (${confidence}%) ✓`,
+                                color: '#10b981',
+                            });
+                            processFaceMatch(member, confidence);
+                        });
+
+                        drawOverlayBoxes(overlayItems);
+
+                        if (newlyRecordedCount > 0) {
+                            // processFaceMatch already sets detailed toast & HUD; for multi-face add count summary if >1
+                            if (detections.length > 1) {
+                                setHudStatus({
+                                    tone: 'success',
+                                    text: `${detections.length} wajah: ${newlyRecordedCount} dicatat${alreadyDoneCount > 0 ? `, ${alreadyDoneCount} sudah presensi` : ''}`,
+                                });
+                            }
+                        } else if (alreadyDoneCount > 0) {
+                            setHudStatus({
+                                tone: 'liveness',
+                                text:
+                                    detections.length === 1
+                                        ? `${overlayItems[0].label}`
+                                        : `${detections.length} wajah: ${alreadyDoneCount} sudah presensi`,
+                            });
+                        } else if (unknownCount > 0) {
+                            setHudStatus({
+                                tone: 'warning',
+                                text: `${unknownCount} wajah belum terdaftar di database`,
+                            });
                         }
                     }
                 } catch {
@@ -696,7 +806,7 @@ export default function FaceAttendancePage() {
             }
 
             if (!cancelled) {
-                scanTimerRef.current = window.setTimeout(scanTick, 220);
+                scanTimerRef.current = window.setTimeout(scanTick, 240);
             }
         };
 
@@ -1206,13 +1316,6 @@ export default function FaceAttendancePage() {
                             </div>
 
                             <div className={styles.togglesRow}>
-                                <button
-                                    type="button"
-                                    className={`${styles.toggleChip} ${livenessEnabled ? styles.toggleChipActive : ''}`}
-                                    onClick={() => setLivenessEnabled((v) => !v)}
-                                >
-                                    <Eye size={14} /> Liveness Kedip: {livenessEnabled ? 'Aktif' : 'Nonaktif'}
-                                </button>
                                 <button
                                     type="button"
                                     className={`${styles.toggleChip} ${saveEvidence ? styles.toggleChipActive : ''}`}
@@ -2053,6 +2156,7 @@ export default function FaceAttendancePage() {
             <FaceEnrollModal
                 isOpen={!!faceEnrollMember}
                 member={faceEnrollMember}
+                existingMembers={members}
                 onClose={() => setFaceEnrollMember(null)}
                 onSave={handleSaveFaceDescriptor}
             />

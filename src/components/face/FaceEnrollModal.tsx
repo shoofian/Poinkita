@@ -4,13 +4,14 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Member } from '@/lib/store';
-import { detectSingleFace, loadFaceModels } from '@/lib/faceRecognition';
+import { detectSingleFace, loadFaceModels, matchFaceDescriptor } from '@/lib/faceRecognition';
 import { Camera, RefreshCw, Upload, CheckCircle2, Trash2, Loader2, ScanFace } from 'lucide-react';
 import styles from './FaceEnrollModal.module.css';
 
 interface FaceEnrollModalProps {
     isOpen: boolean;
     member: Member | null;
+    existingMembers?: Member[];
     onClose: () => void;
     onSave: (memberId: string, descriptor: number[] | undefined) => void;
 }
@@ -18,6 +19,7 @@ interface FaceEnrollModalProps {
 export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
     isOpen,
     member,
+    existingMembers = [],
     onClose,
     onSave,
 }) => {
@@ -161,6 +163,17 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
         };
     }, [isOpen, mode, isCameraReady]);
 
+    const findDuplicateMember = useCallback(
+        (descriptor: number[]) => {
+            if (!member) return null;
+            const otherMembers = existingMembers.filter(
+                (m) => m.id !== member.id && Array.isArray(m.faceDescriptor) && m.faceDescriptor.length === 128
+            );
+            return matchFaceDescriptor(descriptor, otherMembers, 0.5);
+        },
+        [existingMembers, member]
+    );
+
     const handleCaptureAndSave = async () => {
         if (!member || !videoRef.current) return;
         setIsCapturing(true);
@@ -172,6 +185,13 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
             });
             if (!result) {
                 setErrorMsg('Wajah belum terdeteksi jelas. Pastikan pencahayaan cukup dan wajah berada di dalam bingkai.');
+                return;
+            }
+            const duplicate = findDuplicateMember(result.descriptor);
+            if (duplicate) {
+                setErrorMsg(
+                    `Wajah duplikat terdeteksi! Wajah ini cocok (${duplicate.confidence}%) dengan "${duplicate.member.name}" (${duplicate.member.id} • ${duplicate.member.division}). Gunakan wajah lain atau perbarui data anggota tersebut.`
+                );
                 return;
             }
             onSave(member.id, result.descriptor);
@@ -216,6 +236,14 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
 
             if (!result) {
                 setErrorMsg('Wajah tidak ditemukan di foto ini. Gunakan foto menghadap depan dengan pencahayaan jelas.');
+                return;
+            }
+
+            const duplicate = findDuplicateMember(result.descriptor);
+            if (duplicate) {
+                setErrorMsg(
+                    `Wajah duplikat terdeteksi! Foto ini cocok (${duplicate.confidence}%) dengan "${duplicate.member.name}" (${duplicate.member.id} • ${duplicate.member.division}). Satu wajah tidak boleh didaftarkan ke lebih dari satu anggota.`
+                );
                 return;
             }
 

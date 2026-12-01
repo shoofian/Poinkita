@@ -115,6 +115,44 @@ export async function detectSingleFace(
     };
 }
 
+export async function detectAllFaces(
+    input: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+    options: { inputSize?: number; scoreThreshold?: number } = {}
+): Promise<FaceDetectionResult[]> {
+    await loadFaceModels();
+    const faceapi = await getFaceApi();
+
+    const detectorOptions = new faceapi.TinyFaceDetectorOptions({
+        inputSize: options.inputSize ?? 416,
+        scoreThreshold: options.scoreThreshold ?? 0.48,
+    });
+
+    const detections = await faceapi
+        .detectAllFaces(input, detectorOptions)
+        .withFaceLandmarks()
+        .withFaceDescriptors();
+
+    return detections.map((detection) => {
+        const leftEye = detection.landmarks.getLeftEye().map((p) => ({ x: p.x, y: p.y }));
+        const rightEye = detection.landmarks.getRightEye().map((p) => ({ x: p.x, y: p.y }));
+        const ear = (computeSingleEyeEAR(leftEye) + computeSingleEyeEAR(rightEye)) / 2;
+
+        return {
+            descriptor: Array.from(detection.descriptor),
+            box: {
+                x: detection.detection.box.x,
+                y: detection.detection.box.y,
+                width: detection.detection.box.width,
+                height: detection.detection.box.height,
+            },
+            score: detection.detection.score,
+            ear,
+            leftEye,
+            rightEye,
+        };
+    });
+}
+
 export function euclideanDistance(a: number[], b: number[]): number {
     if (a.length !== b.length) return Number.POSITIVE_INFINITY;
     let sum = 0;

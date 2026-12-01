@@ -2036,6 +2036,7 @@ export default function MembersPage() {
             <FaceEnrollModal
                 isOpen={!!faceEnrollMember}
                 member={faceEnrollMember}
+                existingMembers={members}
                 onClose={() => setFaceEnrollMember(null)}
                 onSave={handleSaveFaceDescriptor}
             />
