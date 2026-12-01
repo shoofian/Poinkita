@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES, Member, Rule, Transaction, User, AuditLog, Archive, ArchiveMember, WarningRule, Appeal, AppealStatus } from '@/lib/store';
+import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES, DEFAULT_ATTENDANCE_SETTINGS, Member, Rule, Transaction, User, AuditLog, Archive, ArchiveMember, WarningRule, Appeal, AppealStatus, AttendanceRecord, AttendanceSettings } from '@/lib/store';
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
@@ -14,6 +14,8 @@ interface StoreContextType {
     archives: Archive[];
     users: User[];
     appeals: Appeal[];
+    attendanceRecords: AttendanceRecord[];
+    attendanceSettings: AttendanceSettings;
     currentUser: User | null;
     isLoaded: boolean;
     setCurrentUser: (user: User | null) => void;
@@ -50,6 +52,9 @@ interface StoreContextType {
     lookupLogsPublic: (memberId: string) => AuditLog[];
     lookupAppealsPublic: (memberId: string) => Appeal[];
     lookupRulesPublic: (adminId: string) => Rule[];
+    upsertAttendanceRecord: (record: Omit<AttendanceRecord, 'adminId'> & { adminId?: string }) => void;
+    deleteAttendanceRecord: (id: string) => void;
+    saveAttendanceSettings: (updates: Partial<AttendanceSettings>) => void;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -66,6 +71,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const [archives, setArchives] = useState<Archive[]>([]);
     const [users, setUsers] = useState<User[]>(INITIAL_USERS);
     const [appeals, setAppeals] = useState<Appeal[]>([]);
+    const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
+    const [attendanceSettingsList, setAttendanceSettingsList] = useState<AttendanceSettings[]>([]);
     const [currentUser, setCurrentUser] = useState<User | null>(null);
     const [isLoaded, setIsLoaded] = useState(false);
 
@@ -78,7 +85,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 if (!response.ok) throw new Error('Failed to fetch data');
                 const serverData: {
                     members: Member[], rules: Rule[], warningRules: WarningRule[],
-                    transactions: Transaction[], auditLogs: AuditLog[], archives: Archive[], users: User[], appeals: Appeal[]
+                    transactions: Transaction[], auditLogs: AuditLog[], archives: Archive[], users: User[], appeals: Appeal[],
+                    attendanceRecords?: AttendanceRecord[], attendanceSettings?: AttendanceSettings[]
                 } = await response.json();
 
                 // 2. Check LocalStorage for migration/session
@@ -172,6 +180,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 setUsers(dataToUse.users);
                 setAppeals(dataToUse.appeals || []);
 
+                const storedAttRecords = localStorage.getItem('attendanceRecords');
+                const storedAttSettings = localStorage.getItem('attendanceSettings');
+                const serverAttRecords = dataToUse.attendanceRecords || [];
+                const serverAttSettings = dataToUse.attendanceSettings || [];
+                setAttendanceRecords(
+                    serverAttRecords.length > 0
+                        ? serverAttRecords
+                        : (storedAttRecords ? JSON.parse(storedAttRecords) : [])
+                );
+                setAttendanceSettingsList(
+                    serverAttSettings.length > 0
+                        ? serverAttSettings
+                        : (storedAttSettings ? JSON.parse(storedAttSettings) : [])
+                );
+
                 // Load User Session — ALWAYS re-validate against fresh server data
                 // so any updated fields (e.g. adminId) are reflected correctly.
                 if (storedCurrentUser) {
@@ -216,6 +239,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         )
         : users;
     const filteredAppeals = appeals.filter(a => a.adminId === effectiveAdminId);
+    const filteredAttendanceRecords = attendanceRecords.filter(r => r.adminId === effectiveAdminId);
+    const currentAttendanceSettings: AttendanceSettings = attendanceSettingsList.find(s => s.adminId === effectiveAdminId) || {
+        id: effectiveAdminId || DEFAULT_ADMIN_ID,
+        adminId: effectiveAdminId || DEFAULT_ADMIN_ID,
+        ...DEFAULT_ATTENDANCE_SETTINGS,
+    };
 
     // Persistence Effect (Sync to Server)
     useEffect(() => {
@@ -233,6 +262,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         localStorage.setItem('users', JSON.stringify(users));
         localStorage.setItem('warningRules', JSON.stringify(warningRules));
         localStorage.setItem('auditLogs', JSON.stringify(auditLogs));
+        localStorage.setItem('attendanceRecords', JSON.stringify(attendanceRecords));
+        localStorage.setItem('attendanceSettings', JSON.stringify(attendanceSettingsList));
 
         // Persist Data Globally
         const saveData = async () => {
@@ -246,7 +277,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     auditLogs,
                     archives,
                     users, // Ini daftar lengkap semua user
-                    appeals
+                    appeals,
+                    attendanceRecords,
+                    attendanceSettings: attendanceSettingsList,
                 };
 
                 const res = await fetch('/api/data', {
@@ -267,7 +300,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const timeout = setTimeout(saveData, 1000);
         return () => clearTimeout(timeout);
 
-    }, [members, rules, warningRules, transactions, auditLogs, archives, users, currentUser, isLoaded]);
+    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceRecords, attendanceSettingsList, currentUser, isLoaded]);
 
     const generateId = (prefix: 'USR' | 'MEM' | 'RUL' | 'TX' | 'ACT' | 'ARC' | 'WRN' | 'APL', type?: 'ACH' | 'VIO'): string => {
         const date = new Date();
@@ -554,6 +587,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return rules.filter(r => r.adminId === adminId);
     };
 
+    const upsertAttendanceRecord = (record: Omit<AttendanceRecord, 'adminId'> & { adminId?: string }) => {
+        const adminId = record.adminId || effectiveAdminId || DEFAULT_ADMIN_ID;
+        const fullRecord: AttendanceRecord = { ...record, adminId };
+        setAttendanceRecords(prev => {
+            const idx = prev.findIndex(r => r.id === fullRecord.id);
+            if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = { ...prev[idx], ...fullRecord };
+                return next;
+            }
+            return [fullRecord, ...prev];
+        });
+    };
+
+    const deleteAttendanceRecord = (id: string) => {
+        setAttendanceRecords(prev => prev.filter(r => r.id !== id));
+    };
+
+    const saveAttendanceSettings = (updates: Partial<AttendanceSettings>) => {
+        const adminId = effectiveAdminId || DEFAULT_ADMIN_ID;
+        setAttendanceSettingsList(prev => {
+            const existing = prev.find(s => s.adminId === adminId);
+            if (existing) {
+                return prev.map(s => s.adminId === adminId ? { ...s, ...updates } : s);
+            }
+            return [...prev, {
+                id: adminId,
+                adminId,
+                ...DEFAULT_ATTENDANCE_SETTINGS,
+                ...updates,
+            }];
+        });
+    };
+
     // Login function that validates against the FULL (unfiltered) user list
     const loginUser = (username: string, password: string): { success: boolean; error?: string; user?: User } => {
         if (!isLoaded) {
@@ -582,6 +649,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             archives: filteredArchives,
             users: filteredUsers,
             appeals: filteredAppeals,
+            attendanceRecords: filteredAttendanceRecords,
+            attendanceSettings: currentAttendanceSettings,
             currentUser,
             isLoaded,
             setCurrentUser,
@@ -594,7 +663,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             addTransaction, deleteTransaction,
             addAuditLogs, createArchive, deleteArchive,
             registerUser, registerUsers, updateUser, deleteUser, addAppeal, updateAppealStatus, deleteAppeal, updateMembers, generateId,
-            lookupMemberPublic, lookupUser, lookupLogsPublic, lookupAppealsPublic, lookupRulesPublic
+            lookupMemberPublic, lookupUser, lookupLogsPublic, lookupAppealsPublic, lookupRulesPublic,
+            upsertAttendanceRecord, deleteAttendanceRecord, saveAttendanceSettings
         }}>
             {children}
         </StoreContext.Provider>

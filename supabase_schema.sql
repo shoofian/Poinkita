@@ -97,3 +97,39 @@ CREATE POLICY "Enable read access for all users" ON public."warningRules" FOR AL
 CREATE POLICY "Enable read access for all users" ON public.transactions FOR ALL USING (true);
 CREATE POLICY "Enable read access for all users" ON public."auditLogs" FOR ALL USING (true);
 CREATE POLICY "Enable read access for all users" ON public.archives FOR ALL USING (true);
+
+-- 8. Attendance Records (Daily Check-In / Check-Out)
+CREATE TABLE IF NOT EXISTS public."attendanceRecords" (
+  id TEXT PRIMARY KEY,
+  "memberId" TEXT NOT NULL,
+  date TEXT NOT NULL,
+  "checkInTime" TIMESTAMPTZ,
+  "checkOutTime" TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'HADIR',
+  "lateMinutes" INTEGER DEFAULT 0,
+  "earlyLeaveMinutes" INTEGER DEFAULT 0,
+  "checkInEvidence" TEXT,
+  "checkOutEvidence" TEXT,
+  note TEXT,
+  "recordedBy" TEXT,
+  "adminId" TEXT NOT NULL
+);
+
+-- 9. Attendance Settings (Per Admin / Institution)
+CREATE TABLE IF NOT EXISTS public."attendanceSettings" (
+  id TEXT PRIMARY KEY,
+  "adminId" TEXT NOT NULL,
+  "checkInDeadline" TEXT DEFAULT '07:30',
+  "lateToleranceMinutes" INTEGER DEFAULT 15,
+  "checkOutStart" TEXT DEFAULT '15:00',
+  "minCheckoutIntervalMinutes" INTEGER DEFAULT 30,
+  "onTimeRuleId" TEXT,
+  "lateRuleId" TEXT,
+  "checkOutRuleId" TEXT
+);
+
+ALTER TABLE public."attendanceRecords" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."attendanceSettings" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Enable read access for all users" ON public."attendanceRecords" FOR ALL USING (true);
+CREATE POLICY "Enable read access for all users" ON public."attendanceSettings" FOR ALL USING (true);

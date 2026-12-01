@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import {
     Member, Rule, WarningRule, Transaction, AuditLog, Archive, User, Appeal,
+    AttendanceRecord, AttendanceSettings,
     INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES
 } from '@/lib/store';
 
@@ -24,6 +25,8 @@ export interface StoreData {
     archives: Archive[];
     users: User[];
     appeals: Appeal[];
+    attendanceRecords: AttendanceRecord[];
+    attendanceSettings: AttendanceSettings[];
 }
 
 const DEFAULT_DATA: StoreData = {
@@ -35,6 +38,8 @@ const DEFAULT_DATA: StoreData = {
     archives: [],
     users: INITIAL_USERS,
     appeals: [],
+    attendanceRecords: [],
+    attendanceSettings: [],
 };
 
 export const getStoreData = async (): Promise<StoreData> => {
@@ -52,7 +57,9 @@ export const getStoreData = async (): Promise<StoreData> => {
             auditLogsRes,
             archivesRes,
             usersRes,
-            appealsRes
+            appealsRes,
+            attendanceRecordsRes,
+            attendanceSettingsRes
         ] = await Promise.all([
             supabase.from('members').select('*'),
             supabase.from('rules').select('*'),
@@ -61,7 +68,9 @@ export const getStoreData = async (): Promise<StoreData> => {
             supabase.from('auditLogs').select('*'),
             supabase.from('archives').select('*'),
             supabase.from('users').select('*'),
-            supabase.from('appeals').select('*')
+            supabase.from('appeals').select('*'),
+            supabase.from('attendanceRecords').select('*'),
+            supabase.from('attendanceSettings').select('*')
         ]);
 
         const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -93,6 +102,8 @@ export const getStoreData = async (): Promise<StoreData> => {
             })),
             users: validUsers,
             appeals: appealsRes.data || [],
+            attendanceRecords: attendanceRecordsRes.error ? [] : (attendanceRecordsRes.data || []),
+            attendanceSettings: attendanceSettingsRes.error ? [] : (attendanceSettingsRes.data || []),
         };
     } catch (error) {
         console.error('Error fetching data from Supabase:', error);
@@ -100,11 +111,12 @@ export const getStoreData = async (): Promise<StoreData> => {
     }
 };
 
-export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissing?: boolean }> => {
+export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissing?: boolean; attendanceTablesMissing?: boolean }> => {
     if (!supabase) return {};
 
     try {
         let faceColumnMissing = false;
+        let attendanceTablesMissing = false;
         const normalizedMembers = data.members.map(m => ({
             ...m,
             faceDescriptor: m.faceDescriptor ?? null
@@ -137,6 +149,22 @@ export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissin
             if (error) {
                 console.error(`Supabase upsert failed at index ${i}:`, error);
                 throw new Error(`Database save error: ${error.message}`);
+            }
+        }
+
+        // Sync attendance tables safely (do not fail core sync if tables aren't migrated yet)
+        if (data.attendanceRecords.length > 0) {
+            const attRes = await supabase.from('attendanceRecords').upsert(data.attendanceRecords);
+            if (attRes.error) {
+                attendanceTablesMissing = true;
+                console.warn('attendanceRecords upsert skipped:', attRes.error.message);
+            }
+        }
+        if (data.attendanceSettings.length > 0) {
+            const setRes = await supabase.from('attendanceSettings').upsert(data.attendanceSettings);
+            if (setRes.error) {
+                attendanceTablesMissing = true;
+                console.warn('attendanceSettings upsert skipped:', setRes.error.message);
             }
         }
 
@@ -176,7 +204,14 @@ export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissin
             deleteMissing('appeals', data.appeals)
         ]);
 
-        return { faceColumnMissing };
+        if (!attendanceTablesMissing) {
+            await Promise.all([
+                deleteMissing('attendanceRecords', data.attendanceRecords).catch(() => { attendanceTablesMissing = true; }),
+                deleteMissing('attendanceSettings', data.attendanceSettings).catch(() => { attendanceTablesMissing = true; }),
+            ]);
+        }
+
+        return { faceColumnMissing, attendanceTablesMissing };
     } catch (error) {
         console.error('Error saving data to Supabase:', error);
         throw error;

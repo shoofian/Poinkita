@@ -148,6 +148,12 @@ export async function POST(req: Request) {
         if (appealError) {
             return NextResponse.json({ error: appealError }, { status: 400 });
         }
+        if (body.attendanceRecords && !Array.isArray(body.attendanceRecords)) {
+            return NextResponse.json({ error: 'Invalid attendanceRecords' }, { status: 400 });
+        }
+        if (body.attendanceSettings && !Array.isArray(body.attendanceSettings)) {
+            return NextResponse.json({ error: 'Invalid attendanceSettings' }, { status: 400 });
+        }
         const currentData = await getStoreData();
 
         // Merge logic: prefer body (client update) over server (current)
@@ -163,6 +169,8 @@ export async function POST(req: Request) {
             archives: body.archives || currentData.archives || [],
             users: body.users || currentData.users || INITIAL_USERS,
             appeals: body.appeals || currentData.appeals || [],
+            attendanceRecords: body.attendanceRecords || currentData.attendanceRecords || [],
+            attendanceSettings: body.attendanceSettings || currentData.attendanceSettings || [],
         };
 
         const result = await saveStoreData(newData);

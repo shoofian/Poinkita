@@ -105,6 +105,43 @@ export interface WarningRule {
   adminId: string;
 }
 
+export type AttendanceStatus = 'HADIR' | 'TERLAMBAT' | 'IZIN' | 'SAKIT' | 'ALPA';
+
+export interface AttendanceRecord {
+  id: string;
+  memberId: string;
+  date: string; // YYYY-MM-DD (local date)
+  checkInTime?: string; // ISO timestamp
+  checkOutTime?: string; // ISO timestamp
+  status: AttendanceStatus;
+  lateMinutes: number;
+  earlyLeaveMinutes?: number;
+  checkInEvidence?: string;
+  checkOutEvidence?: string;
+  note?: string;
+  recordedBy?: string;
+  adminId: string;
+}
+
+export interface AttendanceSettings {
+  id: string; // same as adminId
+  adminId: string;
+  checkInDeadline: string; // HH:mm, e.g. '07:30'
+  lateToleranceMinutes: number; // e.g. 15
+  checkOutStart: string; // HH:mm, e.g. '15:00'
+  minCheckoutIntervalMinutes: number; // e.g. 30
+  onTimeRuleId?: string;
+  lateRuleId?: string;
+  checkOutRuleId?: string;
+}
+
+export const DEFAULT_ATTENDANCE_SETTINGS: Omit<AttendanceSettings, 'id' | 'adminId'> = {
+  checkInDeadline: '07:30',
+  lateToleranceMinutes: 15,
+  checkOutStart: '15:00',
+  minCheckoutIntervalMinutes: 30,
+};
+
 export const INITIAL_WARNING_RULES: WarningRule[] = [];
 
 export const INITIAL_MEMBERS: Member[] = [
