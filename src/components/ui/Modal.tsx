@@ -19,6 +19,11 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
     const titleId = useId();
     const modalRef = useRef<HTMLDivElement | null>(null);
     const previousFocusRef = useRef<HTMLElement | null>(null);
+    const onCloseRef = useRef(onClose);
+
+    useEffect(() => {
+        onCloseRef.current = onClose;
+    }, [onClose]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -29,17 +34,14 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
         const focusTimer = window.setTimeout(() => {
             const container = modalRef.current;
             if (!container) return;
-            const focusables = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
-            if (focusables.length > 0) {
-                focusables[0].focus();
-            } else {
-                container.focus();
+            if (!container.contains(document.activeElement)) {
+                container.focus({ preventScroll: true });
             }
         }, 10);
 
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
-                onClose();
+                onCloseRef.current();
                 return;
             }
             if (e.key === 'Tab' && modalRef.current) {
@@ -73,7 +75,7 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
             document.body.style.overflow = 'unset';
             previousFocusRef.current?.focus?.();
         };
-    }, [isOpen, onClose]);
+    }, [isOpen]);
 
     return (
         <AnimatePresence>
