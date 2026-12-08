@@ -8,7 +8,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
-import { FaUser, FaSave, FaCheckCircle, FaUserPlus, FaUsersCog, FaEnvelope, FaPhone, FaEdit, FaTrash, FaFileExcel, FaDownload, FaMoon, FaSun, FaFingerprint } from 'react-icons/fa';
+import { FaUser, FaSave, FaCheckCircle, FaUserPlus, FaUsersCog, FaEnvelope, FaPhone, FaEdit, FaTrash, FaFileExcel, FaDownload, FaMoon, FaSun, FaFingerprint, FaLock, FaBolt } from 'react-icons/fa';
 import * as XLSX from 'xlsx';
 import { User, UserRole } from '@/lib/store';
 import { useTheme } from '@/lib/context/ThemeContext';
@@ -17,23 +17,33 @@ const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
 export default function AccountSettingsPage() {
     const { currentUser, updateUser, deleteUser, registerUser, registerUsers, users, generateId } = useStore();
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const { alert, confirm } = useDialog();
     const { theme, toggleTheme } = useTheme();
 
     const [activeTab, setActiveTab] = useState<'profile' | 'register' | 'manage'>('profile');
 
-    // Profile State
+    // Profile State (strictly personal info, decoupled from password)
     const [profileData, setProfileData] = useState({
         name: '',
         username: '',
-        password: '',
-        confirmPassword: '',
         email: '',
         phone: ''
     });
     const [isProfileLoading, setIsProfileLoading] = useState(false);
     const [isProfileSuccess, setIsProfileSuccess] = useState(false);
+
+    // Separate Password Change State
+    const [passwordData, setPasswordData] = useState({
+        currentPassword: '',
+        newPassword: '',
+        confirmNewPassword: '',
+    });
+    const [isPasswordLoading, setIsPasswordLoading] = useState(false);
+    const [isPasswordSuccess, setIsPasswordSuccess] = useState(false);
+
+    // UX Preference: Fast Route Transitions
+    const [fastTransition, setFastTransition] = useState(false);
 
     // Register State
     const [registerData, setRegisterData] = useState({
@@ -69,22 +79,36 @@ export default function AccountSettingsPage() {
             setProfileData({
                 name: currentUser.name || '',
                 username: currentUser.username || '',
-                password: currentUser.password || '',
-                confirmPassword: currentUser.password || '',
                 email: currentUser.email || '',
                 phone: currentUser.phone || ''
             });
         }
     }, [currentUser]);
 
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            try {
+                setFastTransition(localStorage.getItem('poinkita_fast_transition') === 'true');
+            } catch {
+                // ignore storage read error
+            }
+        }, 0);
+        return () => window.clearTimeout(timer);
+    }, []);
+
+    const handleToggleFastTransition = () => {
+        const nextVal = !fastTransition;
+        setFastTransition(nextVal);
+        try {
+            localStorage.setItem('poinkita_fast_transition', nextVal ? 'true' : 'false');
+        } catch {
+            // ignore storage write error
+        }
+    };
+
     const handleSaveProfile = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!currentUser) return;
-
-        if (profileData.password !== profileData.confirmPassword) {
-            alert({ title: t.common.error, message: t.auth.passwordsDoNotMatch || "Passwords do not match.", variant: 'danger' });
-            return;
-        }
 
         if (!USERNAME_REGEX.test(profileData.username)) {
             alert({ title: "Error", message: t.auth.usernameInvalid, variant: 'danger' });
@@ -98,7 +122,6 @@ export default function AccountSettingsPage() {
             updateUser(currentUser.id, {
                 name: profileData.name,
                 username: profileData.username,
-                password: profileData.password,
                 email: profileData.email,
                 phone: profileData.phone
             });
@@ -106,7 +129,51 @@ export default function AccountSettingsPage() {
             setIsProfileSuccess(true);
             setTimeout(() => setIsProfileSuccess(false), 3000);
             alert({ title: t.common.success, message: t.auth.profileUpdated || "Profile updated successfully!", variant: 'success' });
-        }, 800);
+        }, 500);
+    };
+
+    const handleChangePassword = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!currentUser) return;
+
+        if (passwordData.currentPassword !== currentUser.password) {
+            alert({
+                title: t.common.error,
+                message: language === 'id' ? 'Kata sandi saat ini tidak sesuai.' : 'Current password is incorrect.',
+                variant: 'danger'
+            });
+            return;
+        }
+
+        if (passwordData.newPassword.length < 4) {
+            alert({
+                title: t.common.error,
+                message: language === 'id' ? 'Kata sandi baru minimal 4 karakter.' : 'New password must be at least 4 characters.',
+                variant: 'danger'
+            });
+            return;
+        }
+
+        if (passwordData.newPassword !== passwordData.confirmNewPassword) {
+            alert({ title: t.common.error, message: t.auth.passwordsDoNotMatch || "Passwords do not match.", variant: 'danger' });
+            return;
+        }
+
+        setIsPasswordLoading(true);
+        setIsPasswordSuccess(false);
+
+        setTimeout(() => {
+            updateUser(currentUser.id, { password: passwordData.newPassword });
+            setIsPasswordLoading(false);
+            setIsPasswordSuccess(true);
+            setPasswordData({ currentPassword: '', newPassword: '', confirmNewPassword: '' });
+            setTimeout(() => setIsPasswordSuccess(false), 3000);
+            alert({
+                title: t.common.success,
+                message: language === 'id' ? 'Kata sandi berhasil diperbarui!' : 'Password updated successfully!',
+                variant: 'success'
+            });
+        }, 500);
     };
 
     const handleRegister = (e: React.FormEvent) => {
@@ -413,6 +480,7 @@ export default function AccountSettingsPage() {
             )}
 
             {activeTab === 'profile' && (
+                <>
                 <Card>
                     <CardHeader>
                         <CardTitle>{t.auth.name || 'Personal Information'}</CardTitle>
@@ -452,26 +520,6 @@ export default function AccountSettingsPage() {
                                 />
                             </div>
 
-                            <div style={{ borderTop: '1px solid var(--color-border)', margin: '0.5rem 0', paddingTop: '1rem' }}>
-                                <CardDescription style={{ marginBottom: '1rem' }}>{t.auth.changePasswordDesc || "Change your password below if needed."}</CardDescription>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))', gap: '1.25rem' }}>
-                                    <Input
-                                        label={t.auth.password || 'New Password'}
-                                        type="password"
-                                        value={profileData.password}
-                                        onChange={(e) => setProfileData({ ...profileData, password: e.target.value })}
-                                        required
-                                    />
-                                    <Input
-                                        label="Confirm Password"
-                                        type="password"
-                                        value={profileData.confirmPassword}
-                                        onChange={(e) => setProfileData({ ...profileData, confirmPassword: e.target.value })}
-                                        required
-                                    />
-                                </div>
-                            </div>
-
                             <div style={{ borderTop: '1px solid var(--color-border)', margin: '0.5rem 0', paddingTop: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                                 <div>
                                     <h4 className="font-semibold text-lg">{theme === 'light' ? 'Dark Mode' : 'Light Mode'}</h4>
@@ -485,6 +533,30 @@ export default function AccountSettingsPage() {
                                 >
                                     {theme === 'light' ? <FaMoon /> : <FaSun />}
                                     {theme === 'light' ? (t.auth.enableDarkMode || "Enable Dark Mode") : (t.auth.enableLightMode || "Enable Light Mode")}
+                                </Button>
+                            </div>
+
+                            <div style={{ borderTop: '1px solid var(--color-border)', margin: '0.5rem 0', paddingTop: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                                <div>
+                                    <h4 className="font-semibold text-lg">
+                                        {language === 'id' ? 'Mode Transisi Cepat' : 'Fast Navigation Mode'}
+                                    </h4>
+                                    <p className="text-sm text-gray-500">
+                                        {language === 'id'
+                                            ? 'Lewati tirai transisi saat berpindah antar halaman dashboard.'
+                                            : 'Skip route transition curtains when switching between dashboard pages.'}
+                                    </p>
+                                </div>
+                                <Button
+                                    type="button"
+                                    onClick={handleToggleFastTransition}
+                                    variant={fastTransition ? 'primary' : 'secondary'}
+                                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                                >
+                                    <FaBolt />
+                                    {fastTransition
+                                        ? (language === 'id' ? 'Aktif (Tanpa Jeda)' : 'Enabled (Instant)')
+                                        : (language === 'id' ? 'Normal (Seimbang)' : 'Normal (Balanced)')}
                                 </Button>
                             </div>
 
@@ -511,7 +583,7 @@ export default function AccountSettingsPage() {
                         <CardFooter style={{ justifyContent: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
                             {isProfileSuccess && (
                                 <span style={{ color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
-                                    <FaCheckCircle /> Saved!
+                                    <FaCheckCircle /> {language === 'id' ? 'Tersimpan!' : 'Saved!'}
                                 </span>
                             )}
                             <Button type="submit" isLoading={isProfileLoading} className="flex items-center gap-2">
@@ -520,6 +592,60 @@ export default function AccountSettingsPage() {
                         </CardFooter>
                     </form>
                 </Card>
+
+                <Card style={{ marginTop: '1.25rem' }}>
+                    <CardHeader>
+                        <CardTitle style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <FaLock /> {language === 'id' ? 'Keamanan & Ubah Kata Sandi' : 'Security & Change Password'}
+                        </CardTitle>
+                        <CardDescription>
+                            {language === 'id'
+                                ? 'Masukkan kata sandi saat ini untuk mengubah kata sandi akun Anda.'
+                                : 'Verify your current password before setting a new password.'}
+                        </CardDescription>
+                    </CardHeader>
+                    <form onSubmit={handleChangePassword}>
+                        <CardContent style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                            <Input
+                                label={language === 'id' ? 'Kata Sandi Saat Ini' : 'Current Password'}
+                                type="password"
+                                placeholder="••••••••"
+                                value={passwordData.currentPassword}
+                                onChange={(e) => setPasswordData({ ...passwordData, currentPassword: e.target.value })}
+                                required
+                            />
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))', gap: '1.25rem' }}>
+                                <Input
+                                    label={language === 'id' ? 'Kata Sandi Baru' : 'New Password'}
+                                    type="password"
+                                    placeholder="••••••••"
+                                    value={passwordData.newPassword}
+                                    onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })}
+                                    required
+                                />
+                                <Input
+                                    label={t.auth.confirmPassword || 'Confirm Password'}
+                                    type="password"
+                                    placeholder="••••••••"
+                                    value={passwordData.confirmNewPassword}
+                                    onChange={(e) => setPasswordData({ ...passwordData, confirmNewPassword: e.target.value })}
+                                    required
+                                />
+                            </div>
+                        </CardContent>
+                        <CardFooter style={{ justifyContent: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
+                            {isPasswordSuccess && (
+                                <span style={{ color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+                                    <FaCheckCircle /> {language === 'id' ? 'Kata sandi diperbarui!' : 'Password updated!'}
+                                </span>
+                            )}
+                            <Button type="submit" variant="secondary" isLoading={isPasswordLoading} className="flex items-center gap-2">
+                                <FaLock /> {language === 'id' ? 'Perbarui Kata Sandi' : 'Update Password'}
+                            </Button>
+                        </CardFooter>
+                    </form>
+                </Card>
+                </>
             )}
 
             {activeTab === 'register' && (

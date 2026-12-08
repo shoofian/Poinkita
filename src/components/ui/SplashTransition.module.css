@@ -1,0 +1,307 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+  opacity: 1;
+  will-change: opacity, transform;
+}
+
+.overlayReload {
+  background: var(--color-background);
+  transition: opacity 320ms cubic-bezier(0.4, 0, 0.2, 1), transform 320ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.overlayRoute {
+  background: rgba(249, 250, 251, 0.76);
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  animation: curtainFadeIn 140ms ease-out;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1), transform 240ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+:global([data-theme='dark']) .overlayRoute {
+  background: rgba(11, 15, 25, 0.78);
+}
+
+.overlayExiting {
+  opacity: 0;
+  transform: scale(1.015);
+  pointer-events: none;
+}
+
+.ambientGlow {
+  position: absolute;
+  inset: -15%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(109, 40, 217, 0.18) 0%, transparent 48%),
+    radial-gradient(circle at 72% 75%, rgba(5, 150, 105, 0.14) 0%, transparent 45%),
+    radial-gradient(circle at 50% 50%, rgba(139, 92, 246, 0.1) 0%, transparent 60%);
+}
+
+:global([data-theme='dark']) .ambientGlow {
+  background:
+    radial-gradient(circle at 30% 25%, rgba(167, 139, 250, 0.22) 0%, transparent 50%),
+    radial-gradient(circle at 72% 75%, rgba(52, 211, 153, 0.16) 0%, transparent 46%),
+    radial-gradient(circle at 50% 50%, rgba(124, 58, 237, 0.14) 0%, transparent 62%);
+}
+
+.routeGlow {
+  opacity: 0.55;
+}
+
+.content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 340px;
+  width: 100%;
+  gap: 0.75rem;
+}
+
+.contentRoute {
+  gap: 0.55rem;
+}
+
+.emblemStage {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.25rem;
+}
+
+.contentRoute .emblemStage {
+  width: 60px;
+  height: 60px;
+  margin-bottom: 0.1rem;
+}
+
+.haloRing,
+.haloRingSecondary {
+  position: absolute;
+  inset: -8px;
+  border-radius: 26px;
+  border: 1.5px solid rgba(109, 40, 217, 0.35);
+  animation: haloPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+.haloRingSecondary {
+  inset: -16px;
+  border-radius: 32px;
+  border-color: rgba(5, 150, 105, 0.22);
+  animation-delay: 0.55s;
+}
+
+:global([data-theme='dark']) .haloRing {
+  border-color: rgba(167, 139, 250, 0.42);
+}
+
+:global([data-theme='dark']) .haloRingSecondary {
+  border-color: rgba(52, 211, 153, 0.28);
+}
+
+.emblem {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, var(--color-primary) 0%, #8b5cf6 58%, #059669 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    0 14px 32px -8px rgba(109, 40, 217, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.18) inset;
+  animation: emblemScaleIn 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.contentRoute .emblem {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  animation-duration: 240ms;
+}
+
+.emblemInitial {
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.contentRoute .emblemInitial {
+  font-size: 1.5rem;
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  animation: textRise 420ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+
+.contentRoute .titleGroup {
+  animation-duration: 220ms;
+  animation-delay: 0ms;
+}
+
+.appName {
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--color-text);
+  line-height: 1.2;
+}
+
+.contentRoute .appName {
+  font-size: 1.15rem;
+}
+
+.subtitle {
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.progressTrack {
+  width: min(210px, 62vw);
+  height: 3.5px;
+  border-radius: 9999px;
+  background: var(--color-gray-200);
+  overflow: hidden;
+  margin-top: 0.25rem;
+}
+
+.contentRoute .progressTrack {
+  width: min(160px, 48vw);
+  height: 3px;
+}
+
+.progressFill {
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--color-primary), #a855f7, #10b981);
+  transform-origin: left center;
+}
+
+.progressFillReload {
+  animation: progressSweep 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.progressFillRoute {
+  animation: progressSweep 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.creditWrap {
+  margin-top: 0.35rem;
+  opacity: 0.92;
+}
+
+.hint {
+  margin-top: 0.15rem;
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  opacity: 0.65;
+}
+
+@keyframes curtainFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes emblemScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.76) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes textRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes haloPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.16);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.16);
+    opacity: 0;
+  }
+}
+
+@keyframes progressSweep {
+  from {
+    transform: scaleX(0.08);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media print {
+  .overlay {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlayReload,
+  .overlayRoute {
+    transition-duration: 140ms;
+    animation: none;
+  }
+
+  .haloRing,
+  .haloRingSecondary {
+    animation: none;
+    opacity: 0.35;
+  }
+
+  .emblem,
+  .titleGroup {
+    animation: none;
+  }
+
+  .progressFillReload,
+  .progressFillRoute {
+    animation-duration: 140ms;
+  }
+}

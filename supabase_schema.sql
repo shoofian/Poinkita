@@ -125,8 +125,11 @@ CREATE TABLE IF NOT EXISTS public."attendanceSettings" (
   "minCheckoutIntervalMinutes" INTEGER DEFAULT 30,
   "onTimeRuleId" TEXT,
   "lateRuleId" TEXT,
-  "checkOutRuleId" TEXT
+  "checkOutRuleId" TEXT,
+  holidays JSONB DEFAULT '[]'::jsonb
 );
+
+ALTER TABLE public."attendanceSettings" ADD COLUMN IF NOT EXISTS holidays JSONB DEFAULT '[]'::jsonb;
 
 ALTER TABLE public."attendanceRecords" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."attendanceSettings" ENABLE ROW LEVEL SECURITY;

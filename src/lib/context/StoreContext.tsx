@@ -1,9 +1,11 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES, DEFAULT_ATTENDANCE_SETTINGS, Member, Rule, Transaction, User, AuditLog, Archive, ArchiveMember, WarningRule, Appeal, AppealStatus, AttendanceRecord, AttendanceSettings } from '@/lib/store';
 
 /* eslint-disable react-hooks/set-state-in-effect */
+
+export type SyncStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 interface StoreContextType {
     members: Member[];
@@ -18,8 +20,11 @@ interface StoreContextType {
     attendanceSettings: AttendanceSettings;
     currentUser: User | null;
     isLoaded: boolean;
+    syncStatus: SyncStatus;
+    syncError: string | null;
+    retrySync: () => void;
     setCurrentUser: (user: User | null) => void;
-    loginUser: (username: string, password: string) => { success: boolean; error?: string; user?: User };
+    loginUser: (username: string, password: string) => Promise<{ success: boolean; error?: string; user?: User }>;
     addMember: (member: Omit<Member, 'adminId'> & { adminId?: string }) => void;
     addMembers: (members: (Omit<Member, 'adminId'> & { adminId?: string })[]) => void;
     updateMemberPoints: (id: string, points: number) => void;
@@ -53,6 +58,21 @@ interface StoreContextType {
     lookupAppealsPublic: (memberId: string) => Appeal[];
     lookupRulesPublic: (adminId: string) => Rule[];
     upsertAttendanceRecord: (record: Omit<AttendanceRecord, 'adminId'> & { adminId?: string }) => void;
+    recordKioskAttendance: (params: {
+        memberId: string;
+        scanMode: 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
+        evidence?: string;
+        timeZone?: string;
+    }) => Promise<{
+        success: boolean;
+        alreadyDone?: boolean;
+        tooEarlyForAutoCheckout?: boolean;
+        waitLeftMinutes?: number;
+        actionType?: 'CHECK_IN' | 'CHECK_OUT';
+        record?: AttendanceRecord;
+        appliedRuleId?: string;
+        error?: string;
+    }>;
     deleteAttendanceRecord: (id: string) => void;
     saveAttendanceSettings: (updates: Partial<AttendanceSettings>) => void;
 }
@@ -73,147 +93,129 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const [appeals, setAppeals] = useState<Appeal[]>([]);
     const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
     const [attendanceSettingsList, setAttendanceSettingsList] = useState<AttendanceSettings[]>([]);
-    const [currentUser, setCurrentUser] = useState<User | null>(null);
+    const [currentUser, setCurrentUserState] = useState<User | null>(null);
     const [isLoaded, setIsLoaded] = useState(false);
+    const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+    const [syncError, setSyncError] = useState<string | null>(null);
 
-    // Load from Server (API) on mount
+    const hydratedSnapshotRef = useRef<string | null>(null);
+    const savedResetTimerRef = useRef<number | null>(null);
+
+    const hydrateFromServerData = (serverData: {
+        members: Member[];
+        rules: Rule[];
+        warningRules: WarningRule[];
+        transactions: Transaction[];
+        auditLogs: AuditLog[];
+        archives: Archive[];
+        users: User[];
+        appeals: Appeal[];
+        attendanceRecords?: AttendanceRecord[];
+        attendanceSettings?: AttendanceSettings[];
+    }) => {
+        const storedMembers = localStorage.getItem('members');
+        const localFaceMap = new Map<string, number[]>();
+        try {
+            const localMembersList: Member[] = storedMembers ? JSON.parse(storedMembers) : [];
+            if (Array.isArray(localMembersList)) {
+                localMembersList.forEach(lm => {
+                    if (lm && Array.isArray(lm.faceDescriptor) && lm.faceDescriptor.length > 0) {
+                        localFaceMap.set(lm.id, lm.faceDescriptor);
+                    }
+                });
+            }
+        } catch {
+            // ignore corrupt local backup
+        }
+
+        const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
+        const migratedUsers = (serverData.users || [])
+            .filter((u: User) => USERNAME_REGEX.test(u.username))
+            .map((u: User) => {
+                if (u.adminId) return u;
+                if (u.role === 'ADMIN') return { ...u, adminId: u.id };
+                return { ...u, adminId: DEFAULT_ADMIN_ID };
+            });
+
+        const migratedMembers = (serverData.members || []).map((m: Member) => {
+            const withBirthDate = m.birthDate ? m : { ...m, birthDate: '2000-01-01' };
+            if (!withBirthDate.faceDescriptor && localFaceMap.has(withBirthDate.id)) {
+                return { ...withBirthDate, faceDescriptor: localFaceMap.get(withBirthDate.id) };
+            }
+            return withBirthDate;
+        });
+
+        setMembers(migratedMembers);
+        setRules(serverData.rules || []);
+        setWarningRules(serverData.warningRules || []);
+        setTransactions(serverData.transactions || []);
+        setAuditLogs(serverData.auditLogs || []);
+        setArchives(serverData.archives || []);
+        setUsers(migratedUsers);
+        setAppeals(serverData.appeals || []);
+        setAttendanceRecords(serverData.attendanceRecords || []);
+        setAttendanceSettingsList(serverData.attendanceSettings || []);
+
+        hydratedSnapshotRef.current = JSON.stringify({
+            members: migratedMembers,
+            rules: serverData.rules || [],
+            warningRules: serverData.warningRules || [],
+            transactions: serverData.transactions || [],
+            auditLogs: serverData.auditLogs || [],
+            archives: serverData.archives || [],
+            users: migratedUsers,
+            appeals: serverData.appeals || [],
+            attendanceSettings: serverData.attendanceSettings || [],
+        });
+
+        return migratedUsers;
+    };
+
+    // Load from Server (API) on mount only when a session exists
     useEffect(() => {
         const loadStore = async () => {
             try {
-                // 1. Fetch data from Server ID
+                const storedCurrentUser = localStorage.getItem('currentUser');
+                if (!storedCurrentUser) {
+                    setIsLoaded(true);
+                    return;
+                }
+
                 const response = await fetch('/api/data');
+                if (response.status === 401) {
+                    localStorage.removeItem('currentUser');
+                    setCurrentUserState(null);
+                    setIsLoaded(true);
+                    return;
+                }
                 if (!response.ok) throw new Error('Failed to fetch data');
+
                 const serverData: {
                     members: Member[], rules: Rule[], warningRules: WarningRule[],
                     transactions: Transaction[], auditLogs: AuditLog[], archives: Archive[], users: User[], appeals: Appeal[],
                     attendanceRecords?: AttendanceRecord[], attendanceSettings?: AttendanceSettings[]
                 } = await response.json();
 
-                // 2. Check LocalStorage for migration/session
-                const storedCurrentUser = localStorage.getItem('currentUser');
-                const storedMembers = localStorage.getItem('members');
-                const storedTransactions = localStorage.getItem('transactions');
+                const freshUsers = hydrateFromServerData(serverData);
 
-                // Helper to check if we should migrate: 
-                // If Server has no transactions but LocalStorage does, likely we need to push LocalStorage to Server.
-                // Or if Server members are just default but LocalStorage has more.
-                let dataToUse = serverData;
-                let shoudMigrate = false;
-
-                // Simple heuristic: If server transactions are empty AND local transactions exist, use local and push.
-                if (serverData.transactions.length === 0 && storedTransactions) {
-                    const localTx = JSON.parse(storedTransactions);
-                    if (Array.isArray(localTx) && localTx.length > 0) {
-                        shoudMigrate = true;
-                    }
-                }
-
-                if (shoudMigrate) {
-                    console.log('Migrating LocalStorage to Server...');
-                    const parse = (key: string) => {
-                        const item = localStorage.getItem(key);
-                        return item ? JSON.parse(item) : undefined;
-                    };
-
-                    dataToUse = {
-                        members: parse('members') || serverData.members,
-                        rules: parse('rules') || serverData.rules,
-                        warningRules: parse('warningRules') || serverData.warningRules,
-                        transactions: parse('transactions') || serverData.transactions,
-                        auditLogs: parse('auditLogs') || serverData.auditLogs,
-                        archives: parse('archives') || serverData.archives,
-                        users: parse('users') || serverData.users,
-                        appeals: parse('appeals') || serverData.appeals,
-                    };
-                }
-
-                // Migrasi data lama: pastikan SEMUA user punya adminId
-                // - ADMIN tanpa adminId → self-reference (instansi baru)
-                // - CONTRIBUTOR tanpa adminId → DEFAULT_ADMIN_ID (fallback)
-                const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
-                const migratedUsers = (dataToUse.users || [])
-                    .filter((u: User) => USERNAME_REGEX.test(u.username))
-                    .map((u: User) => {
-                        if (u.adminId) return u; // sudah punya, tidak perlu migrasi
-                        if (u.role === 'ADMIN') return { ...u, adminId: u.id };
-                        return { ...u, adminId: DEFAULT_ADMIN_ID };
-                    });
-
-                dataToUse.users = migratedUsers;
-
-                // Migration: give old members a default birthDate & preserve local faceDescriptor if DB column is not yet migrated
-                const localMembersList: Member[] = storedMembers ? JSON.parse(storedMembers) : [];
-                const localFaceMap = new Map<string, number[]>();
-                if (Array.isArray(localMembersList)) {
-                    localMembersList.forEach(lm => {
-                        if (lm && Array.isArray(lm.faceDescriptor) && lm.faceDescriptor.length > 0) {
-                            localFaceMap.set(lm.id, lm.faceDescriptor);
-                        }
-                    });
-                }
-
-                const migratedMembers = (dataToUse.members || []).map((m: Member) => {
-                    const withBirthDate = m.birthDate ? m : { ...m, birthDate: '2000-01-01' };
-                    if (!withBirthDate.faceDescriptor && localFaceMap.has(withBirthDate.id)) {
-                        return { ...withBirthDate, faceDescriptor: localFaceMap.get(withBirthDate.id) };
-                    }
-                    return withBirthDate;
-                });
-                dataToUse.members = migratedMembers;
-
-                if (shoudMigrate) {
-                    console.log('Pushing Migration Data to Server...');
-                    // Push to server immediately
-                    await fetch('/api/data', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(dataToUse),
-                    });
-                }
-
-                setMembers(dataToUse.members || []);
-                setRules(dataToUse.rules || []);
-                setWarningRules(dataToUse.warningRules || []);
-                setTransactions(dataToUse.transactions || []);
-                setAuditLogs(dataToUse.auditLogs || []);
-                setArchives(dataToUse.archives || []);
-                setUsers(dataToUse.users);
-                setAppeals(dataToUse.appeals || []);
-
-                const storedAttRecords = localStorage.getItem('attendanceRecords');
-                const storedAttSettings = localStorage.getItem('attendanceSettings');
-                const serverAttRecords = dataToUse.attendanceRecords || [];
-                const serverAttSettings = dataToUse.attendanceSettings || [];
-                setAttendanceRecords(
-                    serverAttRecords.length > 0
-                        ? serverAttRecords
-                        : (storedAttRecords ? JSON.parse(storedAttRecords) : [])
-                );
-                setAttendanceSettingsList(
-                    serverAttSettings.length > 0
-                        ? serverAttSettings
-                        : (storedAttSettings ? JSON.parse(storedAttSettings) : [])
-                );
-
-                // Load User Session — ALWAYS re-validate against fresh server data
-                // so any updated fields (e.g. adminId) are reflected correctly.
-                if (storedCurrentUser) {
+                try {
                     const parsed = JSON.parse(storedCurrentUser);
                     if (parsed && typeof parsed === 'object' && parsed.id) {
-                        // Find the canonical, up-to-date version from the server list
-                        const freshUser = (dataToUse.users || []).find((u: User) => u.id === parsed.id);
+                        const freshUser = freshUsers.find((u: User) => u.id === parsed.id);
                         if (freshUser) {
-                            setCurrentUser(freshUser);
+                            setCurrentUserState(freshUser);
                         } else {
-                            // User no longer exists on server — clear stale session
                             localStorage.removeItem('currentUser');
                         }
                     }
+                } catch {
+                    localStorage.removeItem('currentUser');
                 }
 
                 setIsLoaded(true);
             } catch (error) {
                 console.error('Failed to load store from API:', error);
+                setIsLoaded(true);
             }
         };
 
@@ -246,61 +248,103 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...DEFAULT_ATTENDANCE_SETTINGS,
     };
 
-    // Persistence Effect (Sync to Server)
-    useEffect(() => {
-        if (!isLoaded) return;
+    const markSyncSuccess = useCallback(() => {
+        if (savedResetTimerRef.current !== null) {
+            window.clearTimeout(savedResetTimerRef.current);
+        }
+        setSyncStatus('saved');
+        setSyncError(null);
+        savedResetTimerRef.current = window.setTimeout(() => {
+            setSyncStatus('idle');
+            savedResetTimerRef.current = null;
+        }, 2500);
+    }, []);
 
-        // Persist Session Locally
-        if (currentUser) {
+    const markSyncError = useCallback((message: string) => {
+        if (savedResetTimerRef.current !== null) {
+            window.clearTimeout(savedResetTimerRef.current);
+            savedResetTimerRef.current = null;
+        }
+        setSyncStatus('error');
+        setSyncError(message);
+    }, []);
+
+    const syncStoreToServer = useCallback(async () => {
+        if (!currentUser) return;
+        setSyncStatus('saving');
+        setSyncError(null);
+        try {
+            const payload = {
+                members,
+                rules,
+                warningRules,
+                transactions,
+                auditLogs,
+                archives,
+                users,
+                appeals,
+                attendanceSettings: attendanceSettingsList,
+            };
+
+            const res = await fetch('/api/data', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!res.ok) {
+                const errBody = await res.json().catch(() => ({}));
+                console.error('Sync failed:', res.status, errBody.error || '');
+                markSyncError(errBody.error || 'Gagal menyimpan ke server');
+                return;
+            }
+            markSyncSuccess();
+        } catch (err) {
+            console.error('Failed to sync to server', err);
+            markSyncError('Koneksi terputus saat menyimpan');
+        }
+    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, currentUser, markSyncError, markSyncSuccess]);
+
+    const retrySync = useCallback(() => {
+        void syncStoreToServer();
+    }, [syncStoreToServer]);
+
+    // Persistence Effect (Sync to Server only when authenticated; attendanceRecords syncs atomically via /api/attendance)
+    useEffect(() => {
+        if (!isLoaded || !currentUser) return;
+
+        try {
             localStorage.setItem('currentUser', JSON.stringify(currentUser));
-        } else {
-            localStorage.removeItem('currentUser');
+            localStorage.setItem('members', JSON.stringify(members));
+            localStorage.setItem('attendanceSettings', JSON.stringify(attendanceSettingsList));
+        } catch {
+            // ignore localStorage quota limits
         }
 
-        // Backup to LocalStorage
-        localStorage.setItem('members', JSON.stringify(members));
-        localStorage.setItem('users', JSON.stringify(users));
-        localStorage.setItem('warningRules', JSON.stringify(warningRules));
-        localStorage.setItem('auditLogs', JSON.stringify(auditLogs));
-        localStorage.setItem('attendanceRecords', JSON.stringify(attendanceRecords));
-        localStorage.setItem('attendanceSettings', JSON.stringify(attendanceSettingsList));
+        const currentSnapshot = JSON.stringify({
+            members,
+            rules,
+            warningRules,
+            transactions,
+            auditLogs,
+            archives,
+            users,
+            appeals,
+            attendanceSettings: attendanceSettingsList,
+        });
 
-        // Persist Data Globally
-        const saveData = async () => {
-            try {
-                // SANGAT PENTING: Kirim 'users' asli, bukan 'filteredUsers'
-                const payload = {
-                    members,
-                    rules,
-                    warningRules,
-                    transactions,
-                    auditLogs,
-                    archives,
-                    users, // Ini daftar lengkap semua user
-                    appeals,
-                    attendanceRecords,
-                    attendanceSettings: attendanceSettingsList,
-                };
+        if (hydratedSnapshotRef.current === currentSnapshot) {
+            return;
+        }
+        hydratedSnapshotRef.current = null;
 
-                const res = await fetch('/api/data', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                if (!res.ok) {
-                    const errBody = await res.json().catch(() => ({}));
-                    console.error('Sync failed:', res.status, errBody.error || '');
-                }
-            } catch (err) {
-                console.error('Failed to sync to server', err);
-            }
-        };
-
-        const timeout = setTimeout(saveData, 1000);
+        setSyncStatus('saving');
+        const timeout = setTimeout(() => {
+            void syncStoreToServer();
+        }, 1000);
         return () => clearTimeout(timeout);
 
-    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceRecords, attendanceSettingsList, currentUser, isLoaded]);
+    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, currentUser, isLoaded, syncStoreToServer]);
 
     const generateId = (prefix: 'USR' | 'MEM' | 'RUL' | 'TX' | 'ACT' | 'ARC' | 'WRN' | 'APL', type?: 'ACH' | 'VIO'): string => {
         const date = new Date();
@@ -362,12 +406,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMembers(prev => prev.filter(m => m.id !== id));
         setTransactions(prev => prev.filter(t => t.memberId !== id));
         setAuditLogs(prev => prev.filter(l => l.memberId !== id));
+        setAttendanceRecords(prev => prev.filter(r => r.memberId !== id));
     };
 
     const deleteMembers = (ids: string[]) => {
         setMembers(prev => prev.filter(m => !ids.includes(m.id)));
         setTransactions(prev => prev.filter(t => !ids.includes(t.memberId)));
         setAuditLogs(prev => prev.filter(l => !ids.includes(l.memberId)));
+        setAttendanceRecords(prev => prev.filter(r => !ids.includes(r.memberId)));
     };
 
     const addRule = (rule: Omit<Rule, 'adminId'> & { adminId?: string }) => {
@@ -519,7 +565,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updateUser = (id: string, updates: Partial<User>) => {
         setUsers(prev => prev.map(u => u.id === id ? { ...u, ...updates } : u));
         if (currentUser?.id === id) {
-            setCurrentUser(prev => prev ? { ...prev, ...updates } : null);
+            setCurrentUserState(prev => prev ? { ...prev, ...updates } : null);
         }
     };
 
@@ -587,6 +633,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return rules.filter(r => r.adminId === adminId);
     };
 
+    const handleSetCurrentUser = (user: User | null) => {
+        if (!user) {
+            setCurrentUserState(null);
+            localStorage.removeItem('currentUser');
+            setMembers([]);
+            setRules([]);
+            setWarningRules([]);
+            setTransactions([]);
+            setAuditLogs([]);
+            setArchives([]);
+            setUsers([]);
+            setAppeals([]);
+            setAttendanceRecords([]);
+            setAttendanceSettingsList([]);
+            fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+            return;
+        }
+        try {
+            localStorage.setItem('currentUser', JSON.stringify(user));
+        } catch {
+            // ignore storage errors
+        }
+        setCurrentUserState(user);
+    };
+
     const upsertAttendanceRecord = (record: Omit<AttendanceRecord, 'adminId'> & { adminId?: string }) => {
         const adminId = record.adminId || effectiveAdminId || DEFAULT_ADMIN_ID;
         const fullRecord: AttendanceRecord = { ...record, adminId };
@@ -599,10 +670,82 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
             return [fullRecord, ...prev];
         });
+        setSyncStatus('saving');
+        fetch('/api/attendance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'MANUAL', record: fullRecord }),
+        })
+            .then(res => {
+                if (res.ok) markSyncSuccess();
+                else markSyncError('Gagal menyimpan presensi');
+            })
+            .catch(err => {
+                console.error('Failed to upsert attendance record:', err);
+                markSyncError('Koneksi terputus saat menyimpan presensi');
+            });
+    };
+
+    const recordKioskAttendance = async (params: {
+        memberId: string;
+        scanMode: 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
+        evidence?: string;
+        timeZone?: string;
+    }) => {
+        setSyncStatus('saving');
+        try {
+            const timeZone = params.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta';
+            const res = await fetch('/api/attendance', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mode: 'KIOSK_SCAN',
+                    memberId: params.memberId,
+                    scanMode: params.scanMode,
+                    evidence: params.evidence,
+                    timeZone,
+                    clientSettings: currentAttendanceSettings,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                markSyncError(data.error || 'Gagal menyimpan presensi');
+                return { success: false, error: data.error || 'Gagal menyimpan presensi' };
+            }
+            if (data.record) {
+                const savedRec: AttendanceRecord = data.record;
+                setAttendanceRecords(prev => {
+                    const idx = prev.findIndex(r => r.id === savedRec.id);
+                    if (idx >= 0) {
+                        const next = [...prev];
+                        next[idx] = savedRec;
+                        return next;
+                    }
+                    return [savedRec, ...prev];
+                });
+            }
+            markSyncSuccess();
+            return data;
+        } catch {
+            markSyncError('Koneksi bermasalah saat menyimpan presensi');
+            return { success: false, error: 'Koneksi bermasalah saat menyimpan presensi' };
+        }
     };
 
     const deleteAttendanceRecord = (id: string) => {
         setAttendanceRecords(prev => prev.filter(r => r.id !== id));
+        setSyncStatus('saving');
+        fetch(`/api/attendance?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        })
+            .then(res => {
+                if (res.ok) markSyncSuccess();
+                else markSyncError('Gagal menghapus presensi');
+            })
+            .catch(err => {
+                console.error('Failed to delete attendance record:', err);
+                markSyncError('Koneksi terputus saat menghapus presensi');
+            });
     };
 
     const saveAttendanceSettings = (updates: Partial<AttendanceSettings>) => {
@@ -621,22 +764,35 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
     };
 
-    // Login function that validates against the FULL (unfiltered) user list
-    const loginUser = (username: string, password: string): { success: boolean; error?: string; user?: User } => {
-        if (!isLoaded) {
-            return { success: false, error: 'DATA_NOT_LOADED' };
+    const loginUser = async (username: string, password: string): Promise<{ success: boolean; error?: string; user?: User }> => {
+        try {
+            const res = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username, password }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success || !data.user) {
+                return { success: false, error: data.error || 'INVALID_CREDENTIALS' };
+            }
+
+            const storeRes = await fetch('/api/data');
+            if (storeRes.ok) {
+                const serverData = await storeRes.json();
+                hydrateFromServerData(serverData);
+            }
+
+            try {
+                localStorage.setItem('currentUser', JSON.stringify(data.user));
+            } catch {
+                // ignore quota issues
+            }
+            setCurrentUserState(data.user);
+            setIsLoaded(true);
+            return { success: true, user: data.user };
+        } catch {
+            return { success: false, error: 'NETWORK_ERROR' };
         }
-
-        const normalizedUsername = username.trim().toLowerCase();
-        // Search in the FULL users array, not the filtered one
-        const user = users.find(u => u.username.toLowerCase() === normalizedUsername);
-
-        if (user && user.password === password) {
-            setCurrentUser(user);
-            return { success: true, user };
-        }
-
-        return { success: false, error: 'INVALID_CREDENTIALS' };
     };
 
     return (
@@ -653,7 +809,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             attendanceSettings: currentAttendanceSettings,
             currentUser,
             isLoaded,
-            setCurrentUser,
+            syncStatus,
+            syncError,
+            retrySync,
+            setCurrentUser: handleSetCurrentUser,
             loginUser,
             addMember, addMembers, updateMemberPoints, deleteMember, deleteMembers,
             addRule,
@@ -664,7 +823,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             addAuditLogs, createArchive, deleteArchive,
             registerUser, registerUsers, updateUser, deleteUser, addAppeal, updateAppealStatus, deleteAppeal, updateMembers, generateId,
             lookupMemberPublic, lookupUser, lookupLogsPublic, lookupAppealsPublic, lookupRulesPublic,
-            upsertAttendanceRecord, deleteAttendanceRecord, saveAttendanceSettings
+            upsertAttendanceRecord, recordKioskAttendance, deleteAttendanceRecord, saveAttendanceSettings
         }}>
             {children}
         </StoreContext.Provider>

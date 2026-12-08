@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X } from 'lucide-react';
 import styles from './Modal.module.css';
@@ -12,18 +12,66 @@ interface ModalProps {
     maxWidth?: string;
 }
 
+const FOCUSABLE_SELECTOR =
+    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, footer, maxWidth }) => {
+    const titleId = useId();
+    const modalRef = useRef<HTMLDivElement | null>(null);
+    const previousFocusRef = useRef<HTMLElement | null>(null);
+
     useEffect(() => {
-        const handleEsc = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
+        if (!isOpen) return;
+
+        previousFocusRef.current = document.activeElement as HTMLElement | null;
+        document.body.style.overflow = 'hidden';
+
+        const focusTimer = window.setTimeout(() => {
+            const container = modalRef.current;
+            if (!container) return;
+            const focusables = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+            if (focusables.length > 0) {
+                focusables[0].focus();
+            } else {
+                container.focus();
+            }
+        }, 10);
+
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                onClose();
+                return;
+            }
+            if (e.key === 'Tab' && modalRef.current) {
+                const focusables = Array.from(
+                    modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+                ).filter((el) => el.offsetParent !== null);
+
+                if (focusables.length === 0) {
+                    e.preventDefault();
+                    modalRef.current.focus();
+                    return;
+                }
+
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                } else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
         };
-        if (isOpen) {
-            window.addEventListener('keydown', handleEsc);
-            document.body.style.overflow = 'hidden';
-        }
+
+        window.addEventListener('keydown', handleKeyDown);
         return () => {
-            window.removeEventListener('keydown', handleEsc);
+            window.clearTimeout(focusTimer);
+            window.removeEventListener('keydown', handleKeyDown);
             document.body.style.overflow = 'unset';
+            previousFocusRef.current?.focus?.();
         };
     }, [isOpen, onClose]);
 
@@ -40,6 +88,11 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
                     }}
                 >
                     <motion.div
+                        ref={modalRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={titleId}
+                        tabIndex={-1}
                         className={styles.modal}
                         style={{ maxWidth: (typeof window !== 'undefined' && window.innerWidth > 640) ? (maxWidth || undefined) : undefined }}
                         initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -49,8 +102,8 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
                     >
                         <div className={styles.sheetHandle} aria-hidden="true" />
                         <div className={styles.header}>
-                            <h3 className={styles.title}>{title}</h3>
-                            <button className={styles.closeButton} onClick={onClose} aria-label="Tutup">
+                            <h3 id={titleId} className={styles.title}>{title}</h3>
+                            <button type="button" className={styles.closeButton} onClick={onClose} aria-label="Tutup">
                                 <X size={20} />
                             </button>
                         </div>

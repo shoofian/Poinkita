@@ -5,8 +5,9 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useStore } from '@/lib/context/StoreContext';
 import { useLanguage } from '@/lib/context/LanguageContext';
-import { FaBars, FaHome, FaChartBar, FaUserCheck, FaUsers, FaEllipsisH } from 'react-icons/fa';
+import { Menu, Home, BarChart3, ScanFace, Users, MoreHorizontal, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Sidebar } from './Sidebar';
+import { CraftedCredit } from '@/components/ui/CraftedCredit';
 import styles from './Layout.module.css';
 
 interface DashboardLayoutProps {
@@ -17,8 +18,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const pathname = usePathname();
     const router = useRouter();
-    const { currentUser, isLoaded } = useStore();
-    const { t } = useLanguage();
+    const { currentUser, isLoaded, syncStatus, retrySync } = useStore();
+    const { t, language } = useLanguage();
 
     useEffect(() => {
         if (isLoaded && !currentUser) {
@@ -60,10 +61,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     }
 
     const mobileTabs = [
-        { label: t.sidebar.dashboard, href: '/dashboard', icon: FaHome },
-        { label: t.sidebar.transactions, href: '/dashboard/transactions', icon: FaChartBar },
-        { label: 'Presensi', href: '/dashboard/attendance', icon: FaUserCheck },
-        { label: t.sidebar.members, href: '/dashboard/members', icon: FaUsers },
+        { label: t.sidebar.dashboard, href: '/dashboard', icon: Home },
+        { label: t.sidebar.transactions, href: '/dashboard/transactions', icon: BarChart3 },
+        { label: t.sidebar.attendance, href: '/dashboard/attendance', icon: ScanFace },
+        { label: t.sidebar.members, href: '/dashboard/members', icon: Users },
     ];
 
     return (
@@ -72,13 +73,29 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
             <header className={styles.mobileHeader}>
                 <div className={styles.mobileHeaderLeft}>
                     <button
+                        type="button"
                         className={styles.hamburgerBtn}
                         onClick={() => setIsSidebarOpen(true)}
-                        aria-label="Buka menu"
+                        aria-label={language === 'id' ? 'Buka menu' : 'Open menu'}
                     >
-                        <FaBars />
+                        <Menu size={18} />
                     </button>
                     <Link href="/dashboard" className={styles.mobileLogo}>Poinkita</Link>
+                    {syncStatus === 'saving' && (
+                        <span className={styles.mobileSyncPill} title={language === 'id' ? 'Menyimpan...' : 'Saving...'}>
+                            <Loader2 size={13} className="animate-spin" />
+                        </span>
+                    )}
+                    {syncStatus === 'saved' && (
+                        <span className={`${styles.mobileSyncPill} ${styles.mobileSyncSaved}`} title={language === 'id' ? 'Tersimpan' : 'Saved'}>
+                            <CheckCircle2 size={13} />
+                        </span>
+                    )}
+                    {syncStatus === 'error' && (
+                        <button type="button" onClick={retrySync} className={`${styles.mobileSyncPill} ${styles.mobileSyncError}`} title={language === 'id' ? 'Gagal simpan, ketuk untuk coba lagi' : 'Save failed, tap to retry'}>
+                            <AlertCircle size={13} />
+                        </button>
+                    )}
                 </div>
 
                 {currentUser && (
@@ -101,7 +118,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
             )}
 
             <main className={styles.main}>
-                {children}
+                <div className={styles.mainContent}>
+                    {children}
+                </div>
+                <footer className={`${styles.globalFooter} no-print`}>
+                    <span>&copy; {new Date().getFullYear()} Poinkita</span>
+                    <CraftedCredit compact />
+                </footer>
             </main>
 
             {/* Mobile Bottom Navigation */}
@@ -125,7 +148,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
                     className={styles.bottomNavItem}
                     onClick={() => setIsSidebarOpen(true)}
                 >
-                    <FaEllipsisH size={18} />
+                    <MoreHorizontal size={18} />
                     <span>Menu</span>
                 </button>
             </nav>

@@ -96,7 +96,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 <div className={styles.overlay} onClick={(e) => {
                     if (e.target === e.currentTarget) handleCancel();
                 }}>
-                    <div className={styles.dialog}>
+                    <div className={styles.dialog} role="alertdialog" aria-modal="true">
                         <div className={styles.body}>
                             <div className={`${styles.icon} ${variantClassMap[variant]}`}>
                                 {iconMap[variant]}

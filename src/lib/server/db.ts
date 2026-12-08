@@ -103,7 +103,14 @@ export const getStoreData = async (): Promise<StoreData> => {
             users: validUsers,
             appeals: appealsRes.data || [],
             attendanceRecords: attendanceRecordsRes.error ? [] : (attendanceRecordsRes.data || []),
-            attendanceSettings: attendanceSettingsRes.error ? [] : (attendanceSettingsRes.data || []),
+            attendanceSettings: attendanceSettingsRes.error
+                ? []
+                : (attendanceSettingsRes.data || []).map((s: any) => ({
+                    ...s,
+                    holidays: typeof s.holidays === 'string'
+                        ? JSON.parse(s.holidays)
+                        : (Array.isArray(s.holidays) ? s.holidays : [])
+                })),
         };
     } catch (error) {
         console.error('Error fetching data from Supabase:', error);
@@ -111,7 +118,10 @@ export const getStoreData = async (): Promise<StoreData> => {
     }
 };
 
-export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissing?: boolean; attendanceTablesMissing?: boolean }> => {
+export const saveStoreData = async (
+    data: StoreData,
+    tenantAdminId?: string
+): Promise<{ faceColumnMissing?: boolean; attendanceTablesMissing?: boolean }> => {
     if (!supabase) return {};
 
     try {
@@ -152,25 +162,28 @@ export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissin
             }
         }
 
-        // Sync attendance tables safely (do not fail core sync if tables aren't migrated yet)
-        if (data.attendanceRecords.length > 0) {
-            const attRes = await supabase.from('attendanceRecords').upsert(data.attendanceRecords);
-            if (attRes.error) {
-                attendanceTablesMissing = true;
-                console.warn('attendanceRecords upsert skipped:', attRes.error.message);
-            }
-        }
+        // Sync attendanceSettings safely (handle missing table or missing holidays column gracefully)
         if (data.attendanceSettings.length > 0) {
-            const setRes = await supabase.from('attendanceSettings').upsert(data.attendanceSettings);
+            let setRes = await supabase.from('attendanceSettings').upsert(
+                data.attendanceSettings.map(s => ({ ...s, holidays: s.holidays ?? [] }))
+            );
+            if (setRes.error && setRes.error.message.toLowerCase().includes('holidays')) {
+                const strippedSettings = data.attendanceSettings.map(({ holidays: _h, ...rest }) => rest);
+                setRes = await supabase.from('attendanceSettings').upsert(strippedSettings);
+            }
             if (setRes.error) {
                 attendanceTablesMissing = true;
                 console.warn('attendanceSettings upsert skipped:', setRes.error.message);
             }
         }
 
+        // Only delete missing records scoped to the caller's tenant (never wipe other tenants' data)
         const deleteMissing = async (table: string, items: any[]) => {
             const currentIds = items.map(x => x.id);
-            const { data: existingData, error } = await supabase!.from(table).select('id');
+            const query = tenantAdminId
+                ? supabase!.from(table).select('id').eq('adminId', tenantAdminId)
+                : supabase!.from(table).select('id');
+            const { data: existingData, error } = await query;
             if (error) {
                 console.error(`Select existing IDs failed for ${table}:`, error);
                 throw new Error(`Database select error: ${error.message}`);
@@ -204,16 +217,69 @@ export const saveStoreData = async (data: StoreData): Promise<{ faceColumnMissin
             deleteMissing('appeals', data.appeals)
         ]);
 
-        if (!attendanceTablesMissing) {
-            await Promise.all([
-                deleteMissing('attendanceRecords', data.attendanceRecords).catch(() => { attendanceTablesMissing = true; }),
-                deleteMissing('attendanceSettings', data.attendanceSettings).catch(() => { attendanceTablesMissing = true; }),
-            ]);
-        }
-
         return { faceColumnMissing, attendanceTablesMissing };
     } catch (error) {
         console.error('Error saving data to Supabase:', error);
         throw error;
     }
+};
+
+export const getAttendanceRecordById = async (id: string): Promise<AttendanceRecord | null> => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.from('attendanceRecords').select('*').eq('id', id).maybeSingle();
+    if (error || !data) return null;
+    return data as AttendanceRecord;
+};
+
+export const getAttendanceSettingsByAdmin = async (adminId: string): Promise<AttendanceSettings | null> => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.from('attendanceSettings').select('*').eq('adminId', adminId).maybeSingle();
+    if (error || !data) return null;
+    return {
+        ...data,
+        holidays: typeof data.holidays === 'string'
+            ? JSON.parse(data.holidays)
+            : (Array.isArray(data.holidays) ? data.holidays : [])
+    } as AttendanceSettings;
+};
+
+export const upsertSingleAttendanceRecord = async (
+    record: AttendanceRecord
+): Promise<{ tableMissing?: boolean }> => {
+    if (!supabase) return {};
+    const { error } = await supabase.from('attendanceRecords').upsert(record);
+    if (error) {
+        console.warn('upsertSingleAttendanceRecord error:', error.message);
+        return { tableMissing: true };
+    }
+    return {};
+};
+
+export const deleteSingleAttendanceRecord = async (
+    id: string,
+    adminId: string
+): Promise<{ tableMissing?: boolean }> => {
+    if (!supabase) return {};
+    const { error } = await supabase
+        .from('attendanceRecords')
+        .delete()
+        .eq('id', id)
+        .eq('adminId', adminId);
+    if (error) {
+        console.warn('deleteSingleAttendanceRecord error:', error.message);
+        return { tableMissing: true };
+    }
+    return {};
+};
+
+export const deleteAttendanceRecordsByMembers = async (
+    memberIds: string[],
+    adminId: string
+): Promise<void> => {
+    if (!supabase || memberIds.length === 0) return;
+    await supabase
+        .from('attendanceRecords')
+        .delete()
+        .in('memberId', memberIds)
+        .eq('adminId', adminId);
 };

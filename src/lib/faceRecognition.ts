@@ -34,6 +34,7 @@ export interface FaceMatchResult {
     member: Member;
     distance: number;
     confidence: number;
+    ambiguous?: boolean;
 }
 
 async function getFaceApi(): Promise<FaceApiModule> {
@@ -208,6 +209,7 @@ export function matchFaceDescriptor(
 ): FaceMatchResult | null {
     let bestMatch: Member | null = null;
     let bestDistance = Number.POSITIVE_INFINITY;
+    let secondBestDistance = Number.POSITIVE_INFINITY;
 
     for (const member of members) {
         if (!Array.isArray(member.faceDescriptor) || member.faceDescriptor.length !== 128) {
@@ -215,8 +217,11 @@ export function matchFaceDescriptor(
         }
         const dist = euclideanDistance(queryDescriptor, member.faceDescriptor);
         if (dist < bestDistance) {
+            secondBestDistance = bestDistance;
             bestDistance = dist;
             bestMatch = member;
+        } else if (dist < secondBestDistance) {
+            secondBestDistance = dist;
         }
     }
 
@@ -224,18 +229,21 @@ export function matchFaceDescriptor(
         return null;
     }
 
+    // Prevent false attribution for twins or visually close faces
+    const ambiguous = secondBestDistance <= 0.52 && (secondBestDistance - bestDistance) < 0.04;
     const confidence = Math.max(0, Math.min(100, Math.round((1 - bestDistance / 0.8) * 100)));
     return {
         member: bestMatch,
         distance: bestDistance,
         confidence,
+        ambiguous,
     };
 }
 
 export function captureVideoFrame(
     video: HTMLVideoElement,
-    maxWidth = 480,
-    quality = 0.65
+    maxWidth = 360,
+    quality = 0.55
 ): string | null {
     if (!video.videoWidth || !video.videoHeight) return null;
     const scale = Math.min(1, maxWidth / video.videoWidth);

@@ -133,6 +133,7 @@ export interface AttendanceSettings {
   onTimeRuleId?: string;
   lateRuleId?: string;
   checkOutRuleId?: string;
+  holidays?: string[]; // YYYY-MM-DD dates excluded from recap denominators
 }
 
 export const DEFAULT_ATTENDANCE_SETTINGS: Omit<AttendanceSettings, 'id' | 'adminId'> = {
@@ -140,6 +141,7 @@ export const DEFAULT_ATTENDANCE_SETTINGS: Omit<AttendanceSettings, 'id' | 'admin
   lateToleranceMinutes: 15,
   checkOutStart: '15:00',
   minCheckoutIntervalMinutes: 30,
+  holidays: [],
 };
 
 export const INITIAL_WARNING_RULES: WarningRule[] = [];

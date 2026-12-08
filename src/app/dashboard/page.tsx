@@ -42,7 +42,7 @@ const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'
 
 export default function DashboardPage() {
     const { members, auditLogs, warningRules, users, appeals, addAuditLogs, currentUser, generateId } = useStore();
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const { alert } = useDialog();
     const [rankFilter, setRankFilter] = React.useState<'day' | 'week' | 'month' | 'year'>('week');
     const [isMounted, setIsMounted] = React.useState(false);
@@ -69,7 +69,7 @@ export default function DashboardPage() {
             action: 'UPDATE' as const,
             memberId: selectedMemberForWarning.id,
             contributorId: currentUser?.id || 'unknown',
-            details: `[Peringatan] ${warningActionNote || 'Telah dikonfirmasi tanpa catatan khusus.'}`,
+            details: `[${t.sidebar.warning}] ${warningActionNote || (language === 'id' ? 'Telah dikonfirmasi tanpa catatan khusus.' : 'Confirmed without additional notes.')}`,
             points: 0,
             adminId: selectedMemberForWarning.adminId,
             evidence: warningActionImage || undefined
@@ -77,8 +77,10 @@ export default function DashboardPage() {
         addAuditLogs([log]);
 
         alert({
-            title: "Tindakan Dikonfirmasi",
-            message: `Tindakan untuk ${selectedMemberForWarning.name} telah dikonfirmasi. ${warningActionNote ? `Catatan: ${warningActionNote}` : ''} ${warningActionImage ? '(Lampiran Disimpan)' : ''}`,
+            title: language === 'id' ? 'Tindakan Dikonfirmasi' : 'Action Confirmed',
+            message: language === 'id'
+                ? `Tindakan untuk ${selectedMemberForWarning.name} telah dikonfirmasi. ${warningActionNote ? `Catatan: ${warningActionNote}` : ''} ${warningActionImage ? '(Lampiran Disimpan)' : ''}`
+                : `Action for ${selectedMemberForWarning.name} has been confirmed. ${warningActionNote ? `Note: ${warningActionNote}` : ''} ${warningActionImage ? '(Attachment Saved)' : ''}`,
             variant: 'success'
         });
 

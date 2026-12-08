@@ -107,3 +107,9 @@ textarea {
   background: var(--color-primary-light);
   color: var(--color-primary-hover);
 }
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

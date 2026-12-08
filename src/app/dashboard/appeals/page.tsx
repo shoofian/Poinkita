@@ -28,7 +28,7 @@ export default function AppealsPage() {
         deleteTransaction,
         isLoaded
     } = useStore();
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     const { confirm } = useDialog();
 
     const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
@@ -50,8 +50,14 @@ export default function AppealsPage() {
         const confirmed = await confirm({
             title: isApproved ? t.transactions.approved : t.transactions.rejected,
             message: isApproved
-                ? "Approving this appeal will automatically revert the associated points. Are you sure?"
-                : "Are you sure you want to reject this appeal?",
+                ? (language === 'id'
+                    ? 'Menyetujui banding ini akan otomatis mengembalikan/membatalkan poin transaksi terkait. Lanjutkan?'
+                    : 'Approving this appeal will automatically revert the associated points. Are you sure?')
+                : (language === 'id'
+                    ? 'Yakin ingin menolak pengajuan banding ini?'
+                    : 'Are you sure you want to reject this appeal?'),
+            confirmLabel: isApproved ? t.transactions.approved : t.transactions.rejected,
+            cancelLabel: t.common.cancel,
             variant: isApproved ? 'success' : 'danger'
         });
 

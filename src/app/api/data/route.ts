@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getStoreData, saveStoreData, StoreData } from '@/lib/server/db';
+import { getStoreData, saveStoreData, deleteAttendanceRecordsByMembers, StoreData } from '@/lib/server/db';
+import { getServerSession } from '@/lib/server/session';
 import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES } from '@/lib/store';
 // Username must be lowercase letters, numbers, or underscore, 3-20 characters
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -102,8 +103,26 @@ function validateUsers(users: any[]): string | null {
 
 export async function GET() {
     try {
+        const session = await getServerSession();
+        if (!session) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        }
+
         const storeData = await getStoreData();
-        return NextResponse.json(storeData);
+        const adminId = session.adminId;
+
+        return NextResponse.json({
+            members: storeData.members.filter(m => m.adminId === adminId),
+            rules: storeData.rules.filter(r => r.adminId === adminId),
+            warningRules: storeData.warningRules.filter(w => w.adminId === adminId),
+            transactions: storeData.transactions.filter(t => t.adminId === adminId),
+            auditLogs: storeData.auditLogs.filter(l => l.adminId === adminId),
+            archives: storeData.archives.filter(a => a.adminId === adminId),
+            users: storeData.users.filter(u => u.id === session.userId || u.adminId === adminId),
+            appeals: storeData.appeals.filter(ap => ap.adminId === adminId),
+            attendanceRecords: storeData.attendanceRecords.filter(ar => ar.adminId === adminId),
+            attendanceSettings: storeData.attendanceSettings.filter(s => s.adminId === adminId),
+        });
     } catch (error) {
         return NextResponse.json({ error: 'Failed to fetch data' }, { status: 500 });
     }
@@ -111,6 +130,11 @@ export async function GET() {
 
 export async function POST(req: Request) {
     try {
+        const session = await getServerSession();
+        if (!session) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        }
+
         const body: Partial<StoreData> = await req.json();
 
         // Validate users (id, name, username, role, adminId)
@@ -148,32 +172,54 @@ export async function POST(req: Request) {
         if (appealError) {
             return NextResponse.json({ error: appealError }, { status: 400 });
         }
-        if (body.attendanceRecords && !Array.isArray(body.attendanceRecords)) {
-            return NextResponse.json({ error: 'Invalid attendanceRecords' }, { status: 400 });
-        }
         if (body.attendanceSettings && !Array.isArray(body.attendanceSettings)) {
             return NextResponse.json({ error: 'Invalid attendanceSettings' }, { status: 400 });
         }
+
         const currentData = await getStoreData();
+        const adminId = session.adminId;
 
-        // Merge logic: prefer body (client update) over server (current)
-        // But since client sends *full* state snapshot for changed entities, we can trust body.
-        // However, if body is partial (e.g. only updated member), merging is crucial.
-
-        const newData: StoreData = {
-            members: body.members || currentData.members || INITIAL_MEMBERS,
-            rules: body.rules || currentData.rules || INITIAL_RULES,
-            warningRules: body.warningRules || currentData.warningRules || INITIAL_WARNING_RULES,
-            transactions: body.transactions || currentData.transactions || [],
-            auditLogs: body.auditLogs || currentData.auditLogs || [],
-            archives: body.archives || currentData.archives || [],
-            users: body.users || currentData.users || INITIAL_USERS,
-            appeals: body.appeals || currentData.appeals || [],
-            attendanceRecords: body.attendanceRecords || currentData.attendanceRecords || [],
-            attendanceSettings: body.attendanceSettings || currentData.attendanceSettings || [],
+        const mergeTenant = <T extends { adminId?: string }>(
+            incoming: T[] | undefined,
+            existing: T[]
+        ): T[] => {
+            if (!incoming) return existing;
+            const otherTenants = existing.filter(item => item.adminId !== adminId);
+            const ownTenant = incoming.filter(item => item.adminId === adminId);
+            return [...otherTenants, ...ownTenant];
         };
 
-        const result = await saveStoreData(newData);
+        const mergedMembers = mergeTenant(body.members, currentData.members || INITIAL_MEMBERS);
+        const prevTenantMemberIds = (currentData.members || []).filter(m => m.adminId === adminId).map(m => m.id);
+        const nextTenantMemberIds = mergedMembers.filter(m => m.adminId === adminId).map(m => m.id);
+        const deletedMemberIds = prevTenantMemberIds.filter(id => !nextTenantMemberIds.includes(id));
+
+        const mergedUsers = body.users
+            ? [
+                ...(currentData.users || INITIAL_USERS).filter(u => u.adminId !== adminId && u.id !== session.userId),
+                ...body.users.filter(u => u.adminId === adminId || u.id === session.userId),
+            ]
+            : (currentData.users || INITIAL_USERS);
+
+        const newData: StoreData = {
+            members: mergedMembers,
+            rules: mergeTenant(body.rules, currentData.rules || INITIAL_RULES),
+            warningRules: mergeTenant(body.warningRules, currentData.warningRules || INITIAL_WARNING_RULES),
+            transactions: mergeTenant(body.transactions, currentData.transactions || []),
+            auditLogs: mergeTenant(body.auditLogs, currentData.auditLogs || []),
+            archives: mergeTenant(body.archives, currentData.archives || []),
+            users: mergedUsers,
+            appeals: mergeTenant(body.appeals, currentData.appeals || []),
+            // attendanceRecords are handled atomically by /api/attendance to avoid race conditions & payload bloat
+            attendanceRecords: currentData.attendanceRecords || [],
+            attendanceSettings: mergeTenant(body.attendanceSettings, currentData.attendanceSettings || []),
+        };
+
+        const result = await saveStoreData(newData, adminId);
+        if (deletedMemberIds.length > 0) {
+            await deleteAttendanceRecordsByMembers(deletedMemberIds, adminId);
+        }
+
         return NextResponse.json({ success: true, ...result });
     } catch (error) {
         console.error(error);

@@ -42,6 +42,8 @@ import styles from './page.module.css';
 
 type MainTab = 'SCAN' | 'DAILY' | 'RECAP' | 'SETTINGS';
 type ScanMode = 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
+type AntiSpoofMode = '3D_PASSIVE' | 'CHALLENGE' | 'OFF';
+type MotionChallengeType = 'TURN_LEFT' | 'TURN_RIGHT' | 'SMILE';
 
 interface ScanToast {
     type: 'success' | 'warning' | 'error';
@@ -139,6 +141,7 @@ export default function FaceAttendancePage() {
         addTransaction,
         updateMembers,
         upsertAttendanceRecord,
+        recordKioskAttendance,
         deleteAttendanceRecord,
         saveAttendanceSettings,
         generateId,
@@ -155,7 +158,7 @@ export default function FaceAttendancePage() {
     // Scan / Camera state
     const [scanMode, setScanMode] = useState<ScanMode>('AUTO');
     const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-    const [antiSpoof3DEnabled, setAntiSpoof3DEnabled] = useState(true);
+    const [antiSpoofMode, setAntiSpoofMode] = useState<AntiSpoofMode>('3D_PASSIVE');
     const [saveEvidence, setSaveEvidence] = useState(true);
     const [isKioskMode, setIsKioskMode] = useState(false);
     const [isCameraActive, setIsCameraActive] = useState(false);
@@ -174,6 +177,13 @@ export default function FaceAttendancePage() {
     const [dailySearch, setDailySearch] = useState<string>('');
     const [dailyPage, setDailyPage] = useState<number>(1);
     const [dailyPageSize, setDailyPageSize] = useState<number>(10);
+    const [quickUndo, setQuickUndo] = useState<{
+        recordId: string;
+        memberName: string;
+        newStatus: AttendanceStatus;
+        previousRecord: AttendanceRecord | null;
+    } | null>(null);
+    const quickUndoTimerRef = useRef<number | null>(null);
     const [editingMember, setEditingMember] = useState<Member | null>(null);
     const [editForm, setEditForm] = useState<{
         status: AttendanceStatus;
@@ -203,6 +213,7 @@ export default function FaceAttendancePage() {
     const [faceEnrollMember, setFaceEnrollMember] = useState<Member | null>(null);
     const [zoomImage, setZoomImage] = useState<string | null>(null);
     const [settingsDraft, setSettingsDraft] = useState<AttendanceSettings>(attendanceSettings);
+    const [holidayInput, setHolidayInput] = useState<string>('');
 
     useEffect(() => {
         setSettingsDraft(attendanceSettings);
@@ -289,6 +300,7 @@ export default function FaceAttendancePage() {
     const cooldownMapRef = useRef<Map<string, number>>(new Map());
     const localWindowDoneRef = useRef<Map<string, { label: string; time: string }>>(new Map());
     const livenessWindowRef = useRef<Map<string, LivenessSample[]>>(new Map());
+    const challengeMapRef = useRef<Map<string, { type: MotionChallengeType; baseYaw: number; baseMar: number; createdAt: number }>>(new Map());
 
     const latestRef = useRef({
         members,
@@ -297,7 +309,7 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
-        antiSpoof3DEnabled,
+        antiSpoofMode,
         saveEvidence,
         facingMode,
         currentUser,
@@ -311,7 +323,7 @@ export default function FaceAttendancePage() {
             attendanceRecords,
             attendanceSettings,
             scanMode,
-            antiSpoof3DEnabled,
+            antiSpoofMode,
             saveEvidence,
             facingMode,
             currentUser,
@@ -323,7 +335,7 @@ export default function FaceAttendancePage() {
         attendanceRecords,
         attendanceSettings,
         scanMode,
-        antiSpoof3DEnabled,
+        antiSpoofMode,
         saveEvidence,
         facingMode,
         currentUser,
@@ -463,92 +475,80 @@ export default function FaceAttendancePage() {
     );
 
     const processFaceMatch = useCallback(
-        (member: Member, confidence: number) => {
+        async (member: Member, confidence: number) => {
             const {
-                attendanceRecords: currRecords,
-                attendanceSettings: cfg,
                 scanMode: mode,
                 saveEvidence: shouldSaveEvidence,
-                currentUser: currUser,
             } = latestRef.current;
 
             const nowMs = Date.now();
             const lastMs = cooldownMapRef.current.get(member.id) || 0;
             if (nowMs - lastMs < 5000) return;
 
-            const now = new Date();
-            const dateStr = getLocalDateStr(now);
-            const recordId = `ATT__${member.id}__${dateStr}`;
-            const existing = currRecords.find(
-                (r) => r.id === recordId || (r.memberId === member.id && r.date === dateStr)
-            );
-
-            // Decide CHECK_IN vs CHECK_OUT
-            let actionType: 'CHECK_IN' | 'CHECK_OUT';
-            if (mode === 'CHECK_IN') {
-                actionType = 'CHECK_IN';
-            } else if (mode === 'CHECK_OUT') {
-                actionType = 'CHECK_OUT';
-            } else {
-                // AUTO mode
-                actionType = existing?.checkInTime ? 'CHECK_OUT' : 'CHECK_IN';
-            }
+            // Reserve cooldown immediately so concurrent scan ticks don't double-submit
+            cooldownMapRef.current.set(member.id, nowMs);
 
             const evidencePhoto =
-                shouldSaveEvidence && videoRef.current ? captureVideoFrame(videoRef.current, 480, 0.65) || undefined : undefined;
+                shouldSaveEvidence && videoRef.current ? captureVideoFrame(videoRef.current, 360, 0.55) || undefined : undefined;
 
-            if (actionType === 'CHECK_IN') {
-                if (existing?.checkInTime) {
-                    cooldownMapRef.current.set(member.id, nowMs);
-                    setHudStatus({
-                        tone: 'warning',
-                        text: `${member.name} sudah absen masuk (${formatTimeHHMM(existing.checkInTime)})`,
-                    });
-                    showToast({
-                        type: 'warning',
-                        message: `${member.name} sudah tercatat masuk hari ini pukul ${formatTimeHHMM(existing.checkInTime)}.`,
-                    });
-                    return;
-                }
+            const res = await recordKioskAttendance({
+                memberId: member.id,
+                scanMode: mode,
+                evidence: evidencePhoto,
+            });
 
-                const deadline = parseDateAndHHMM(dateStr, cfg.checkInDeadline || '07:30');
-                const diffMins = Math.floor((now.getTime() - deadline.getTime()) / 60000);
-                const tolerance = Number(cfg.lateToleranceMinutes) || 0;
-                const isLate = diffMins > tolerance;
-                const status: AttendanceStatus = isLate ? 'TERLAMBAT' : 'HADIR';
-                const lateMinutes = isLate ? diffMins : 0;
+            if (!res.success || !res.record) {
+                cooldownMapRef.current.delete(member.id);
+                const errMsg = res.error || 'Gagal mencatat presensi ke server.';
+                setHudStatus({ tone: 'warning', text: errMsg });
+                showToast({ type: 'error', message: errMsg });
+                return;
+            }
 
-                upsertAttendanceRecord({
-                    id: recordId,
-                    memberId: member.id,
-                    date: dateStr,
-                    checkInTime: now.toISOString(),
-                    checkOutTime: existing?.checkOutTime,
-                    status,
-                    lateMinutes,
-                    earlyLeaveMinutes: existing?.earlyLeaveMinutes,
-                    checkInEvidence: evidencePhoto,
-                    checkOutEvidence: existing?.checkOutEvidence,
-                    note: existing?.note,
-                    recordedBy: currUser?.id,
+            const rec = res.record;
+            const dateStr = rec.date;
+
+            if (res.alreadyDone) {
+                const timeText = res.actionType === 'CHECK_OUT'
+                    ? formatTimeHHMM(rec.checkOutTime)
+                    : formatTimeHHMM(rec.checkInTime);
+                const label = res.actionType === 'CHECK_OUT' ? 'sudah absen pulang' : 'sudah absen masuk';
+                setHudStatus({
+                    tone: 'warning',
+                    text: `${member.name} ${label} (${timeText})`,
                 });
+                showToast({
+                    type: 'warning',
+                    message: `${member.name} sudah tercatat ${res.actionType === 'CHECK_OUT' ? 'pulang' : 'masuk'} hari ini pukul ${timeText}.`,
+                });
+                return;
+            }
 
-                applyOptionalPointRule(
-                    member,
-                    isLate ? cfg.lateRuleId : cfg.onTimeRuleId,
-                    evidencePhoto
-                );
+            if (res.tooEarlyForAutoCheckout) {
+                const waitLeft = res.waitLeftMinutes || 1;
+                setHudStatus({
+                    tone: 'warning',
+                    text: `${member.name} baru masuk (${formatTimeHHMM(rec.checkInTime)})`,
+                });
+                showToast({
+                    type: 'warning',
+                    message: `${member.name} baru saja absen masuk. Tunggu ${waitLeft} menit lagi untuk mode Otomatis atau pilih mode "Pulang".`,
+                });
+                return;
+            }
 
-                cooldownMapRef.current.set(member.id, nowMs);
+            if (res.actionType === 'CHECK_IN') {
+                applyOptionalPointRule(member, res.appliedRuleId, evidencePhoto);
+                const timeLabel = formatTimeHHMM(rec.checkInTime);
                 localWindowDoneRef.current.set(`${member.id}:${dateStr}:CHECK_IN`, {
                     label: 'Sudah Presensi Masuk',
-                    time: formatTimeHHMM(now.toISOString()),
+                    time: timeLabel,
                 });
                 playSuccessBeep();
 
-                const timeLabel = formatTimeHHMM(now.toISOString());
+                const isLate = rec.status === 'TERLAMBAT';
                 const detailMsg = isLate
-                    ? `Masuk Tercatat: ${member.name} (${timeLabel}) — Terlambat ${lateMinutes} menit`
+                    ? `Masuk Tercatat: ${member.name} (${timeLabel}) — Terlambat ${rec.lateMinutes || 0} menit`
                     : `Masuk Tepat Waktu: ${member.name} (${timeLabel}) • ${confidence}%`;
                 setHudStatus({
                     tone: isLate ? 'warning' : 'success',
@@ -561,67 +561,16 @@ export default function FaceAttendancePage() {
                 return;
             }
 
-            // CHECK_OUT flow
-            if (existing?.checkOutTime) {
-                cooldownMapRef.current.set(member.id, nowMs);
-                setHudStatus({
-                    tone: 'warning',
-                    text: `${member.name} sudah absen pulang (${formatTimeHHMM(existing.checkOutTime)})`,
-                });
-                showToast({
-                    type: 'warning',
-                    message: `${member.name} sudah tercatat pulang hari ini pukul ${formatTimeHHMM(existing.checkOutTime)}.`,
-                });
-                return;
-            }
-
-            if (mode === 'AUTO' && existing?.checkInTime) {
-                const elapsedMins = Math.floor((now.getTime() - new Date(existing.checkInTime).getTime()) / 60000);
-                const minInterval = Number(cfg.minCheckoutIntervalMinutes) || 0;
-                if (elapsedMins < minInterval) {
-                    cooldownMapRef.current.set(member.id, nowMs);
-                    const waitLeft = minInterval - elapsedMins;
-                    setHudStatus({
-                        tone: 'warning',
-                        text: `${member.name} baru masuk (${formatTimeHHMM(existing.checkInTime)})`,
-                    });
-                    showToast({
-                        type: 'warning',
-                        message: `${member.name} baru saja absen masuk. Tunggu ${waitLeft} menit lagi untuk mode Otomatis atau pilih mode "Pulang".`,
-                    });
-                    return;
-                }
-            }
-
-            const checkOutStart = parseDateAndHHMM(dateStr, cfg.checkOutStart || '15:00');
-            const earlyMins = Math.max(0, Math.floor((checkOutStart.getTime() - now.getTime()) / 60000));
-
-            upsertAttendanceRecord({
-                id: recordId,
-                memberId: member.id,
-                date: dateStr,
-                checkInTime: existing?.checkInTime,
-                checkOutTime: now.toISOString(),
-                status: existing?.status || 'HADIR',
-                lateMinutes: existing?.lateMinutes || 0,
-                earlyLeaveMinutes: earlyMins,
-                checkInEvidence: existing?.checkInEvidence,
-                checkOutEvidence: evidencePhoto,
-                note: existing?.note,
-                recordedBy: currUser?.id,
-            });
-
-            applyOptionalPointRule(member, cfg.checkOutRuleId, evidencePhoto);
-
-            cooldownMapRef.current.set(member.id, nowMs);
+            // CHECK_OUT
+            applyOptionalPointRule(member, res.appliedRuleId, evidencePhoto);
+            const timeLabel = formatTimeHHMM(rec.checkOutTime);
             localWindowDoneRef.current.set(`${member.id}:${dateStr}:CHECK_OUT`, {
                 label: 'Sudah Presensi Pulang',
-                time: formatTimeHHMM(now.toISOString()),
+                time: timeLabel,
             });
             playSuccessBeep();
 
-            const durationMins = getDurationMinutes(existing?.checkInTime, now.toISOString());
-            const timeLabel = formatTimeHHMM(now.toISOString());
+            const durationMins = getDurationMinutes(rec.checkInTime, rec.checkOutTime);
             const outMsg = durationMins > 0
                 ? `Pulang Tercatat: ${member.name} (${timeLabel}) — Durasi ${formatDurationMinutes(durationMins)}`
                 : `Pulang Tercatat: ${member.name} (${timeLabel})`;
@@ -629,7 +578,7 @@ export default function FaceAttendancePage() {
             setHudStatus({ tone: 'success', text: outMsg });
             showToast({ type: 'success', message: outMsg });
         },
-        [upsertAttendanceRecord, applyOptionalPointRule, showToast]
+        [recordKioskAttendance, applyOptionalPointRule, showToast]
     );
 
     const drawOverlayBoxes = (
@@ -761,6 +710,54 @@ export default function FaceAttendancePage() {
         return null;
     };
 
+    const evaluateChallengeLiveness = (
+        memberId: string,
+        detection: FaceDetectionResult,
+        nowMs: number,
+        camFacing: 'user' | 'environment'
+    ): { passed: boolean; promptText: string } => {
+        let ch = challengeMapRef.current.get(memberId);
+        if (!ch || nowMs - ch.createdAt > 12000) {
+            const types: MotionChallengeType[] = ['TURN_LEFT', 'TURN_RIGHT', 'SMILE'];
+            const type = types[Math.floor(Math.random() * types.length)];
+            ch = {
+                type,
+                baseYaw: detection.liveness.yawRatio,
+                baseMar: detection.liveness.mar,
+                createdAt: nowMs,
+            };
+            challengeMapRef.current.set(memberId, ch);
+        }
+
+        const yawDelta = detection.liveness.yawRatio - ch.baseYaw;
+        const marDelta = detection.liveness.mar - ch.baseMar;
+
+        if (ch.type === 'TURN_LEFT') {
+            const ok = camFacing === 'user' ? yawDelta >= 0.085 : yawDelta <= -0.085;
+            if (ok) {
+                challengeMapRef.current.delete(memberId);
+                return { passed: true, promptText: 'Terverifikasi ✓' };
+            }
+            return { passed: false, promptText: 'Toleh Kiri ←' };
+        }
+
+        if (ch.type === 'TURN_RIGHT') {
+            const ok = camFacing === 'user' ? yawDelta <= -0.085 : yawDelta >= 0.085;
+            if (ok) {
+                challengeMapRef.current.delete(memberId);
+                return { passed: true, promptText: 'Terverifikasi ✓' };
+            }
+            return { passed: false, promptText: 'Toleh Kanan →' };
+        }
+
+        // SMILE / OPEN MOUTH
+        if (marDelta >= 0.05 || detection.liveness.mar >= 0.19) {
+            challengeMapRef.current.delete(memberId);
+            return { passed: true, promptText: 'Terverifikasi ✓' };
+        }
+        return { passed: false, promptText: 'Senyum / Buka Mulut' };
+    };
+
     const evaluatePassive3DLiveness = (
         memberId: string,
         detection: FaceDetectionResult,
@@ -876,7 +873,8 @@ export default function FaceAttendancePage() {
                             attendanceRecords: currRecords,
                             attendanceSettings: cfg,
                             scanMode: mode,
-                            antiSpoof3DEnabled: check3D,
+                            antiSpoofMode: spoofMode,
+                            facingMode: camFacing,
                         } = latestRef.current;
 
                         const enrolled = currMembers.filter(
@@ -894,6 +892,7 @@ export default function FaceAttendancePage() {
                         let newlyRecordedCount = 0;
                         let alreadyDoneCount = 0;
                         let checkingCount = 0;
+                        let challengePrompt = '';
                         let spoofSuspectCount = 0;
                         let unknownCount = 0;
                         const seenMemberIdsThisFrame = new Set<string>();
@@ -906,6 +905,16 @@ export default function FaceAttendancePage() {
                                 overlayItems.push({
                                     box: detection.box,
                                     label: 'Wajah Belum Terdaftar',
+                                    color: '#f59e0b',
+                                });
+                                return;
+                            }
+
+                            if (match.ambiguous) {
+                                unknownCount++;
+                                overlayItems.push({
+                                    box: detection.box,
+                                    label: 'Wajah Terlalu Mirip — Dekatkan Kamera',
                                     color: '#f59e0b',
                                 });
                                 return;
@@ -944,7 +953,19 @@ export default function FaceAttendancePage() {
                                 return;
                             }
 
-                            if (check3D) {
+                            if (spoofMode === 'CHALLENGE') {
+                                const chRes = evaluateChallengeLiveness(member.id, detection, nowMs, camFacing);
+                                if (!chRes.passed) {
+                                    checkingCount++;
+                                    challengePrompt = chRes.promptText;
+                                    overlayItems.push({
+                                        box: detection.box,
+                                        label: `${member.name} • ${chRes.promptText}`,
+                                        color: '#6366f1',
+                                    });
+                                    return;
+                                }
+                            } else if (spoofMode === '3D_PASSIVE') {
                                 const livenessResult = evaluatePassive3DLiveness(member.id, detection, nowMs);
                                 if (livenessResult === 'CHECKING') {
                                     checkingCount++;
@@ -1002,7 +1023,7 @@ export default function FaceAttendancePage() {
                         } else if (checkingCount > 0) {
                             setHudStatus({
                                 tone: 'liveness',
-                                text: 'Memverifikasi gerakan alami 3D...',
+                                text: challengePrompt ? `Ikuti Instruksi: ${challengePrompt}` : 'Memverifikasi gerakan alami 3D...',
                             });
                         } else if (alreadyDoneCount > 0) {
                             setHudStatus({
@@ -1114,10 +1135,22 @@ export default function FaceAttendancePage() {
         return dailyRows.slice(start, start + dailyPageSize);
     }, [dailyRows, safeDailyPage, dailyPageSize]);
 
-    // Recap calculation
+    // Recap calculation (excluding configured holidays)
+    const holidaySet = useMemo(
+        () => new Set(attendanceSettings.holidays || []),
+        [attendanceSettings.holidays]
+    );
+
+    const holidaysInRangeCount = useMemo(
+        () => (attendanceSettings.holidays || []).filter((d) => d >= recapStart && d <= recapEnd).length,
+        [attendanceSettings.holidays, recapStart, recapEnd]
+    );
+
     const recapPeriodRecords = useMemo(() => {
-        return attendanceRecords.filter((r) => r.date >= recapStart && r.date <= recapEnd);
-    }, [attendanceRecords, recapStart, recapEnd]);
+        return attendanceRecords.filter(
+            (r) => r.date >= recapStart && r.date <= recapEnd && !holidaySet.has(r.date)
+        );
+    }, [attendanceRecords, recapStart, recapEnd, holidaySet]);
 
     const activeDatesCount = useMemo(() => {
         const uniqueDates = new Set(recapPeriodRecords.map((r) => r.date));
@@ -1350,6 +1383,7 @@ export default function FaceAttendancePage() {
     }, [recapRows]);
 
     const handleQuickSetStatus = (member: Member, status: AttendanceStatus) => {
+        if (!isAdmin) return;
         const recordId = `ATT__${member.id}__${dailyDate}`;
         const existing = attendanceRecords.find((r) => r.id === recordId);
         const now = new Date();
@@ -1369,6 +1403,34 @@ export default function FaceAttendancePage() {
             note: existing?.note || (isPresent ? 'Input manual' : `Status: ${status}`),
             recordedBy: currentUser?.id,
         });
+
+        if (quickUndoTimerRef.current !== null) {
+            window.clearTimeout(quickUndoTimerRef.current);
+        }
+        setQuickUndo({
+            recordId,
+            memberName: member.name,
+            newStatus: status,
+            previousRecord: existing ? { ...existing } : null,
+        });
+        quickUndoTimerRef.current = window.setTimeout(() => {
+            setQuickUndo(null);
+            quickUndoTimerRef.current = null;
+        }, 5000);
+    };
+
+    const handleUndoQuickStatus = () => {
+        if (!quickUndo) return;
+        if (quickUndoTimerRef.current !== null) {
+            window.clearTimeout(quickUndoTimerRef.current);
+            quickUndoTimerRef.current = null;
+        }
+        if (quickUndo.previousRecord) {
+            upsertAttendanceRecord(quickUndo.previousRecord);
+        } else {
+            deleteAttendanceRecord(quickUndo.recordId);
+        }
+        setQuickUndo(null);
     };
 
     const openEditModal = (member: Member, record: AttendanceRecord | null) => {
@@ -1382,7 +1444,7 @@ export default function FaceAttendancePage() {
     };
 
     const handleSaveManualEdit = () => {
-        if (!editingMember) return;
+        if (!isAdmin || !editingMember) return;
         const recordId = `ATT__${editingMember.id}__${dailyDate}`;
         const existing = attendanceRecords.find((r) => r.id === recordId);
 
@@ -1427,6 +1489,7 @@ export default function FaceAttendancePage() {
     };
 
     const handleDeleteDailyRecord = async (recordId: string, memberName: string) => {
+        if (!isAdmin) return;
         const ok = await confirm({
             title: 'Hapus Catatan Presensi',
             message: `Hapus catatan presensi ${memberName} pada tanggal ${dailyDate}?`,
@@ -1530,6 +1593,7 @@ export default function FaceAttendancePage() {
             onTimeRuleId: settingsDraft.onTimeRuleId || undefined,
             lateRuleId: settingsDraft.lateRuleId || undefined,
             checkOutRuleId: settingsDraft.checkOutRuleId || undefined,
+            holidays: settingsDraft.holidays || [],
         });
         alert({
             title: t.common.success,
@@ -1539,6 +1603,7 @@ export default function FaceAttendancePage() {
     };
 
     const handleSaveFaceDescriptor = (memberId: string, descriptor: number[] | undefined) => {
+        if (!isAdmin) return;
         updateMembers([memberId], { faceDescriptor: descriptor });
         alert({
             title: t.common.success,
@@ -1618,12 +1683,16 @@ export default function FaceAttendancePage() {
             {enrolledMembers.length === 0 && (
                 <div className={styles.warningCallout}>
                     <span>
-                        <strong>Belum ada wajah anggota yang terdaftar.</strong> Daftarkan wajah anggota di tab{' '}
-                        <em>Wajah &amp; Pengaturan</em> agar kamera dapat mengenali anggota.
+                        <strong>Belum ada wajah anggota yang terdaftar.</strong>{' '}
+                        {isAdmin
+                            ? 'Daftarkan wajah anggota di tab Wajah & Pengaturan agar kamera dapat mengenali anggota.'
+                            : 'Hubungi Admin untuk mendaftarkan wajah anggota terlebih dahulu.'}
                     </span>
-                    <Button variant="secondary" onClick={() => setActiveTab('SETTINGS')}>
-                        <Users size={15} /> Daftar Wajah Sekarang
-                    </Button>
+                    {isAdmin && (
+                        <Button variant="secondary" onClick={() => setActiveTab('SETTINGS')}>
+                            <Users size={15} /> Daftar Wajah Sekarang
+                        </Button>
+                    )}
                 </div>
             )}
 
@@ -1743,14 +1812,22 @@ export default function FaceAttendancePage() {
                             <div className={styles.togglesRow}>
                                 <button
                                     type="button"
-                                    className={`${styles.toggleChip} ${antiSpoof3DEnabled ? styles.toggleChipActive : ''}`}
+                                    className={`${styles.toggleChip} ${antiSpoofMode !== 'OFF' ? styles.toggleChipActive : ''}`}
                                     onClick={() => {
                                         livenessWindowRef.current.clear();
-                                        setAntiSpoof3DEnabled((v) => !v);
+                                        challengeMapRef.current.clear();
+                                        setAntiSpoofMode((prev) =>
+                                            prev === '3D_PASSIVE' ? 'CHALLENGE' : prev === 'CHALLENGE' ? 'OFF' : '3D_PASSIVE'
+                                        );
                                     }}
-                                    title="Mendeteksi gerakan alami 3D & menolak foto statis/2D"
+                                    title="Klik untuk ganti mode: Anti-Foto 3D (otomatis), Tantangan Gerak (anti-video), atau Instan"
                                 >
-                                    <ScanFace size={14} /> Anti-Foto 3D: {antiSpoof3DEnabled ? 'Aktif' : 'Nonaktif'}
+                                    <ScanFace size={14} />{' '}
+                                    {antiSpoofMode === '3D_PASSIVE'
+                                        ? 'Anti-Foto 3D: Aktif'
+                                        : antiSpoofMode === 'CHALLENGE'
+                                          ? 'Tantangan Gerak (Anti-Video)'
+                                          : 'Keamanan: Instan'}
                                 </button>
                                 <button
                                     type="button"
@@ -1996,6 +2073,33 @@ export default function FaceAttendancePage() {
                             </select>
                         </div>
 
+                        {quickUndo && (
+                            <div
+                                role="status"
+                                aria-live="polite"
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '0.75rem',
+                                    flexWrap: 'wrap',
+                                    padding: '0.65rem 0.9rem',
+                                    marginBottom: '0.75rem',
+                                    borderRadius: '10px',
+                                    background: 'var(--color-primary-light)',
+                                    border: '1px solid var(--color-primary)',
+                                    fontSize: '0.85rem',
+                                }}
+                            >
+                                <span>
+                                    Status <strong>{quickUndo.memberName}</strong> diubah ke <strong>{quickUndo.newStatus}</strong>.
+                                </span>
+                                <Button type="button" variant="secondary" size="sm" onClick={handleUndoQuickStatus}>
+                                    <RefreshCw size={13} /> Batalkan (Undo)
+                                </Button>
+                            </div>
+                        )}
+
                         {/* Mobile Cards */}
                         <div className={styles.mobileCards}>
                             {paginatedDailyRows.length === 0 ? (
@@ -2033,7 +2137,7 @@ export default function FaceAttendancePage() {
                                             )}
 
                                             <div className={styles.quickActionStrip}>
-                                                {!record && (
+                                                {isAdmin && !record && (
                                                     <>
                                                         <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'HADIR')}>Hadir</button>
                                                         <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'IZIN')}>Izin</button>
@@ -2041,9 +2145,11 @@ export default function FaceAttendancePage() {
                                                         <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'ALPA')}>Alpa</button>
                                                     </>
                                                 )}
-                                                <button type="button" className={styles.miniBtn} onClick={() => openEditModal(member, record)}>
-                                                    <Edit3 size={12} /> {record ? 'Ubah / Pulang' : 'Input Manual'}
-                                                </button>
+                                                {isAdmin && (
+                                                    <button type="button" className={styles.miniBtn} onClick={() => openEditModal(member, record)}>
+                                                        <Edit3 size={12} /> {record ? 'Ubah / Pulang' : 'Input Manual'}
+                                                    </button>
+                                                )}
                                                 {(record?.checkInEvidence || record?.checkOutEvidence) && (
                                                     <button
                                                         type="button"
@@ -2100,30 +2206,49 @@ export default function FaceAttendancePage() {
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                                                             {thumb && (
-                                                                <img
-                                                                    src={thumb}
-                                                                    alt="Bukti"
-                                                                    className={styles.thumb}
-                                                                    style={{ width: '30px', height: '30px' }}
+                                                                <button
+                                                                    type="button"
                                                                     onClick={() => setZoomImage(thumb)}
-                                                                />
+                                                                    aria-label={`Lihat foto bukti ${member.name}`}
+                                                                    style={{
+                                                                        padding: 0,
+                                                                        border: 'none',
+                                                                        background: 'none',
+                                                                        cursor: 'pointer',
+                                                                        display: 'inline-flex',
+                                                                        borderRadius: '6px',
+                                                                    }}
+                                                                >
+                                                                    <img
+                                                                        src={thumb}
+                                                                        alt={`Bukti ${member.name}`}
+                                                                        className={styles.thumb}
+                                                                        style={{ width: '30px', height: '30px' }}
+                                                                    />
+                                                                </button>
                                                             )}
                                                             <span className={styles.itemMeta}>{record?.note || '—'}</span>
                                                         </div>
                                                     </td>
                                                     <td>
                                                         <div className={styles.quickActionStrip}>
-                                                            {!record && (
+                                                            {isAdmin ? (
                                                                 <>
-                                                                    <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'HADIR')}>Hadir</button>
-                                                                    <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'IZIN')}>Izin</button>
-                                                                    <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'SAKIT')}>Sakit</button>
-                                                                    <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'ALPA')}>Alpa</button>
+                                                                    {!record && (
+                                                                        <>
+                                                                            <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'HADIR')}>Hadir</button>
+                                                                            <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'IZIN')}>Izin</button>
+                                                                            <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'SAKIT')}>Sakit</button>
+                                                                            <button type="button" className={styles.miniBtn} onClick={() => handleQuickSetStatus(member, 'ALPA')}>Alpa</button>
+                                                                        </>
+                                                                    )}
+                                                                    <button type="button" className={styles.miniBtn} onClick={() => openEditModal(member, record)}>
+                                                                        <Edit3 size={12} /> Edit
+                                                                    </button>
                                                                 </>
+                                                            ) : (
+                                                                <span className={styles.itemMeta}>Hanya Admin</span>
                                                             )}
-                                                            <button type="button" className={styles.miniBtn} onClick={() => openEditModal(member, record)}>
-                                                                <Edit3 size={12} /> Edit
-                                                            </button>
                                                         </div>
                                                     </td>
                                                 </tr>
@@ -2366,6 +2491,7 @@ export default function FaceAttendancePage() {
                                 </span>
                                 <span className={styles.recapSummarySub}>
                                     {recapRows.length} anggota • {recapPeriodRecords.length === 0 ? 0 : activeDatesCount} hari aktif
+                                    {holidaysInRangeCount > 0 ? ` • ${holidaysInRangeCount} hari libur` : ''}
                                 </span>
                             </div>
                             <div className={styles.recapSummaryCard}>
@@ -2838,6 +2964,71 @@ export default function FaceAttendancePage() {
                                 </select>
                             </div>
 
+                            <div className={styles.formField}>
+                                <label className={styles.fieldLabel}>Hari Libur / Tanggal Dikecualikan dari Rekap</label>
+                                {isAdmin && (
+                                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                        <input
+                                            type="date"
+                                            className={styles.inputControl}
+                                            value={holidayInput}
+                                            onChange={(e) => setHolidayInput(e.target.value)}
+                                            style={{ flex: 1, minWidth: '160px' }}
+                                        />
+                                        <Button
+                                            variant="secondary"
+                                            onClick={() => {
+                                                if (!holidayInput) return;
+                                                const current = settingsDraft.holidays || [];
+                                                if (!current.includes(holidayInput)) {
+                                                    setSettingsDraft({
+                                                        ...settingsDraft,
+                                                        holidays: [...current, holidayInput].sort(),
+                                                    });
+                                                }
+                                                setHolidayInput('');
+                                            }}
+                                        >
+                                            Tambah Libur
+                                        </Button>
+                                    </div>
+                                )}
+                                <div className={styles.filterPills} style={{ marginTop: '0.4rem' }}>
+                                    {(settingsDraft.holidays || []).length === 0 ? (
+                                        <span className={styles.itemMeta}>Belum ada tanggal libur diatur.</span>
+                                    ) : (
+                                        (settingsDraft.holidays || []).map((d) => (
+                                            <span key={d} className={styles.filterPill} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                {d}
+                                                {isAdmin && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setSettingsDraft({
+                                                                ...settingsDraft,
+                                                                holidays: (settingsDraft.holidays || []).filter((x) => x !== d),
+                                                            })
+                                                        }
+                                                        style={{
+                                                            background: 'none',
+                                                            border: 'none',
+                                                            color: 'var(--color-danger)',
+                                                            cursor: 'pointer',
+                                                            fontWeight: 700,
+                                                            padding: 0,
+                                                            lineHeight: 1,
+                                                        }}
+                                                        aria-label={`Hapus ${d}`}
+                                                    >
+                                                        ×
+                                                    </button>
+                                                )}
+                                            </span>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+
                             {isAdmin ? (
                                 <Button variant="primary" onClick={handleSaveSettings}>
                                     <Save size={16} /> Simpan Pengaturan Jadwal
@@ -2909,12 +3100,18 @@ export default function FaceAttendancePage() {
                                                         </div>
                                                     </div>
                                                 </div>
-                                                <Button
-                                                    variant={hasFace ? 'secondary' : 'primary'}
-                                                    onClick={() => setFaceEnrollMember(m)}
-                                                >
-                                                    <ScanFace size={15} /> {hasFace ? 'Ubah' : 'Daftar'}
-                                                </Button>
+                                                {isAdmin ? (
+                                                    <Button
+                                                        variant={hasFace ? 'secondary' : 'primary'}
+                                                        onClick={() => setFaceEnrollMember(m)}
+                                                    >
+                                                        <ScanFace size={15} /> {hasFace ? 'Ubah' : 'Daftar'}
+                                                    </Button>
+                                                ) : (
+                                                    <span className={`${styles.statusBadge} ${hasFace ? styles.badgeHadir : styles.badgeBelum}`}>
+                                                        {hasFace ? 'Terdaftar' : 'Belum'}
+                                                    </span>
+                                                )}
                                             </div>
                                         );
                                     })
@@ -2933,7 +3130,7 @@ export default function FaceAttendancePage() {
                 footer={
                     editingMember && (
                         <>
-                            {attendanceRecords.some((r) => r.id === `ATT__${editingMember.id}__${dailyDate}`) && (
+                            {isAdmin && attendanceRecords.some((r) => r.id === `ATT__${editingMember.id}__${dailyDate}`) && (
                                 <Button
                                     variant="ghost"
                                     style={{ color: 'var(--color-danger)', marginRight: 'auto' }}
@@ -2950,9 +3147,11 @@ export default function FaceAttendancePage() {
                             <Button variant="secondary" onClick={() => setEditingMember(null)}>
                                 {t.common.cancel}
                             </Button>
-                            <Button variant="primary" onClick={handleSaveManualEdit}>
-                                <Save size={15} /> {t.common.save}
-                            </Button>
+                            {isAdmin && (
+                                <Button variant="primary" onClick={handleSaveManualEdit}>
+                                    <Save size={15} /> {t.common.save}
+                                </Button>
+                            )}
                         </>
                     )
                 }

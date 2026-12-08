@@ -26,7 +26,6 @@ import {
   Fingerprint,
   Scale,
   MessageSquare,
-  AlertCircle,
   Image as ImageIcon,
   Camera,
   Loader2,
@@ -36,7 +35,7 @@ import {
   Menu
 } from 'lucide-react';
 import styles from './page.module.css';
-import { BottomNav } from '@/components/ui/BottomNav';
+import { CraftedCredit } from '@/components/ui/CraftedCredit';
 import { useTheme } from '@/lib/context/ThemeContext';
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -50,42 +49,13 @@ function LandingContent() {
   const { t, language, setLanguage } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const {
-    users,
     currentUser,
-    setCurrentUser,
     loginUser,
-    isLoaded,
-    registerUser,
-    lookupMemberPublic,
-    generateId,
-    auditLogs,
-    addAppeal,
-    appeals,
-    lookupLogsPublic,
-    lookupAppealsPublic,
-    lookupRulesPublic
+    isLoaded
   } = useStore();
 
   // Modals State
   const [activeModal, setActiveModal] = useState<'LOGIN' | 'REGISTER' | 'PRICING' | null>(null);
-
-  const [activeTab, setActiveTab] = useState('HOME');
-
-  const handleTabChange = (tab: string) => {
-    setActiveTab(tab);
-    if (tab === 'HOME') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (tab === 'CHECK') {
-      const checker = document.getElementById('point-checker');
-      checker?.scrollIntoView({ behavior: 'smooth' });
-    } else if (tab === 'PROFILE') {
-      if (currentUser) {
-        router.push('/dashboard');
-      } else {
-        setActiveModal('LOGIN');
-      }
-    }
-  };
 
 
   // Login Form State
@@ -109,8 +79,11 @@ function LandingContent() {
   const [checkBirthDate, setCheckBirthDate] = useState('');
   const [checkResult, setCheckResult] = useState<any | null>(null);
   const [checkError, setCheckError] = useState(false);
+  const [checkNetworkError, setCheckNetworkError] = useState(false);
+  const [isCheckingPoints, setIsCheckingPoints] = useState(false);
   const [memberLogs, setMemberLogs] = useState<any[]>([]);
   const [memberAppeals, setMemberAppeals] = useState<any[]>([]);
+  const [contributorNames, setContributorNames] = useState<Record<string, string>>({});
 
   // Appeal Modal State
   const [isAppealModalOpen, setIsAppealModalOpen] = useState(false);
@@ -180,25 +153,9 @@ function LandingContent() {
   // Check Redirect if already logged in
   useEffect(() => {
     if (currentUser) {
-      router.push('/dashboard/transactions');
+      router.push(currentUser.role === 'ADMIN' ? '/dashboard' : '/dashboard/transactions');
     }
   }, [currentUser, router]);
-
-  // Refresh check results if appeals or logs change to show new statuses
-  useEffect(() => {
-    if (checkResult) {
-      const updatedMember = lookupMemberPublic(checkId, checkBirthDate);
-      if (updatedMember) {
-        setCheckResult(updatedMember);
-        const logs = lookupLogsPublic(updatedMember.id);
-        setMemberLogs(logs);
-        const apps = lookupAppealsPublic(updatedMember.id);
-        setMemberAppeals(apps);
-        const rules = lookupRulesPublic(updatedMember.adminId);
-        setMemberRules(rules);
-      }
-    }
-  }, [appeals, auditLogs]);
 
   // Handle Query Params for Auth Modals
   useEffect(() => {
@@ -211,26 +168,23 @@ function LandingContent() {
   }, [searchParams]);
 
   // Handlers
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoginLoading(true);
     setLoginError('');
 
-    setTimeout(() => {
-      const result = loginUser(loginUsername, loginPassword);
+    const result = await loginUser(loginUsername, loginPassword);
 
-      if (result.success) {
-        // setCurrentUser is already called inside loginUser
-        return;
-      }
+    if (result.success) {
+      return;
+    }
 
-      if (result.error === 'DATA_NOT_LOADED') {
-        setLoginError(t.auth.dataLoading || 'Data is still loading, please wait a moment and try again.');
-      } else {
-        setLoginError(t.auth.invalidCredentials);
-      }
-      setIsLoginLoading(false);
-    }, 800);
+    if (result.error === 'DATA_NOT_LOADED') {
+      setLoginError(t.auth.dataLoading || 'Data is still loading, please wait a moment and try again.');
+    } else {
+      setLoginError(t.auth.invalidCredentials);
+    }
+    setIsLoginLoading(false);
   };
 
   const handleBiometricLogin = async () => {
@@ -255,12 +209,20 @@ function LandingContent() {
       });
 
       if (assertion) {
-        // Locate user by credential ID
-        const matchedUser = users.find(u => u.biometricEnabled && u.biometricId === assertion.id);
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ biometricId: assertion.id }),
+        });
+        const data = await res.json();
 
-        if (matchedUser) {
-          setCurrentUser(matchedUser);
-          // Redirect handled by useEffect
+        if (res.ok && data.success && data.user) {
+          try {
+            localStorage.setItem('currentUser', JSON.stringify(data.user));
+          } catch {
+            // ignore storage errors
+          }
+          window.location.href = '/dashboard/transactions';
         } else {
           setLoginError(t.auth.biometricNotSet);
           setActiveModal('LOGIN');
@@ -281,7 +243,7 @@ function LandingContent() {
     }
   };
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsRegLoading(true);
     setRegError('');
@@ -292,32 +254,38 @@ function LandingContent() {
       return;
     }
 
-    setTimeout(() => {
-      const normalizedUsername = regUsername.trim().toLowerCase();
-      const exists = users.find(u => u.username.toLowerCase() === normalizedUsername);
+    const normalizedUsername = regUsername.trim().toLowerCase();
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      setRegError(t.auth.usernameInvalid);
+      setIsRegLoading(false);
+      return;
+    }
 
-      if (exists) {
-        setRegError(t.auth.usernameTaken);
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: regName,
+          username: normalizedUsername,
+          email: regEmail,
+          password: regPassword,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        if (data.error === 'USERNAME_TAKEN') {
+          setRegError(t.auth.usernameTaken);
+        } else if (data.error === 'INVALID_USERNAME') {
+          setRegError(t.auth.usernameInvalid);
+        } else {
+          setRegError(data.error || 'Registration failed');
+        }
         setIsRegLoading(false);
         return;
       }
 
-      if (!USERNAME_REGEX.test(normalizedUsername)) {
-        setRegError(t.auth.usernameInvalid);
-        setIsRegLoading(false);
-        return;
-      }
-
-      const newUser = {
-        id: generateId('USR'),
-        name: regName,
-        username: normalizedUsername,
-        email: regEmail,
-        password: regPassword,
-        role: 'ADMIN' as const
-      };
-
-      registerUser(newUser);
       setRegSuccess(true);
       setIsRegLoading(false);
 
@@ -325,37 +293,57 @@ function LandingContent() {
         setActiveModal('LOGIN');
         setRegSuccess(false);
         setLoginUsername(normalizedUsername);
-        // Clear form
         setRegName('');
         setRegUsername('');
         setRegEmail('');
         setRegPassword('');
         setRegConfirmPassword('');
-      }, 2000);
-    }, 800);
+      }, 1500);
+    } catch {
+      setRegError('Koneksi bermasalah. Silakan coba lagi.');
+      setIsRegLoading(false);
+    }
   };
 
-  const handleCheckPoints = (e: React.FormEvent) => {
+  const handleCheckPoints = async (e: React.FormEvent) => {
     e.preventDefault();
-    const member = lookupMemberPublic(checkId, checkBirthDate);
-    if (member) {
-      setCheckResult(member);
-      setCheckError(false);
-      // Fetch logs for this member using public lookup
-      const logs = lookupLogsPublic(member.id);
-      setMemberLogs(logs);
-      // Fetch appeals for this member using public lookup
-      const appeals = lookupAppealsPublic(member.id);
-      setMemberAppeals(appeals);
-      // Fetch rules for this member's admin
-      const rules = lookupRulesPublic(member.adminId);
-      setMemberRules(rules);
-    } else {
+    setIsCheckingPoints(true);
+    setCheckNetworkError(false);
+    try {
+      const res = await fetch('/api/public/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: checkId.trim(), birthDate: checkBirthDate }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.found && data.member) {
+          setCheckResult(data.member);
+          setCheckError(false);
+          setMemberLogs(data.logs || []);
+          setMemberAppeals(data.appeals || []);
+          setMemberRules(data.rules || []);
+          setContributorNames(data.contributors || {});
+          return;
+        }
+      }
       setCheckResult(null);
       setCheckError(true);
       setMemberLogs([]);
       setMemberAppeals([]);
       setMemberRules([]);
+      setContributorNames({});
+    } catch (err) {
+      console.error('Public lookup failed:', err);
+      setCheckResult(null);
+      setCheckError(true);
+      setCheckNetworkError(true);
+      setMemberLogs([]);
+      setMemberAppeals([]);
+      setMemberRules([]);
+      setContributorNames({});
+    } finally {
+      setIsCheckingPoints(false);
     }
   };
 
@@ -367,23 +355,34 @@ function LandingContent() {
     setIsAppealModalOpen(true);
   };
 
-  const handleAppealSubmit = (e: React.FormEvent) => {
+  const handleAppealSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTransactionId || !checkResult) return;
 
-    addAppeal({
-      transactionId: selectedTransactionId,
-      memberId: checkResult.id,
-      reason: appealReason,
-      adminId: checkResult.adminId,
-      evidence: appealEvidence || undefined
-    });
-
-    setAppealSuccess(true);
-    setTimeout(() => {
-      setIsAppealModalOpen(false);
-      setAppealSuccess(false);
-    }, 2000);
+    try {
+      const res = await fetch('/api/public/appeal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transactionId: selectedTransactionId,
+          memberId: checkResult.id,
+          reason: appealReason,
+          adminId: checkResult.adminId,
+          evidence: appealEvidence || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.appeal) {
+        setMemberAppeals(prev => [data.appeal, ...prev]);
+        setAppealSuccess(true);
+        setTimeout(() => {
+          setIsAppealModalOpen(false);
+          setAppealSuccess(false);
+        }, 1500);
+      }
+    } catch (err) {
+      console.error('Appeal submit failed:', err);
+    }
   };
 
   const toggleLanguage = () => {
@@ -462,7 +461,7 @@ function LandingContent() {
               <div className={styles.navLogo}>
                 Poinkita
               </div>
-              <button className={styles.mobileMenuBtn} onClick={() => setIsMobileMenuOpen(false)}>
+              <button type="button" className={styles.mobileMenuBtn} onClick={() => setIsMobileMenuOpen(false)} aria-label={language === 'id' ? 'Tutup menu' : 'Close menu'}>
                 <X size={24} />
               </button>
             </div>
@@ -608,8 +607,8 @@ function LandingContent() {
               onChange={(e) => setCheckBirthDate(e.target.value)}
               icon={<Users size={18} />}
             />
-            <Button type="submit" variant="primary" className="w-full">
-              <Search size={18} /> {t.landing.checkBtn}
+            <Button type="submit" variant="primary" isLoading={isCheckingPoints} className="w-full">
+              <Search size={18} /> {isCheckingPoints ? (language === 'id' ? 'Memeriksa...' : 'Checking...') : t.landing.checkBtn}
             </Button>
           </form>
 
@@ -662,7 +661,7 @@ function LandingContent() {
                               <div className={styles.historyMeta}>
                                 <span className={styles.historyDate}>{new Date(log.timestamp).toLocaleDateString()}</span>
                                 <span className={styles.historyContributor}>
-                                  • {t.members.changedBy} {users.find(u => u.id === log.contributorId)?.name || 'Admin'}
+                                  • {t.members.changedBy} {contributorNames[log.contributorId] || 'Admin'}
                                 </span>
                               </div>
                               <span className={styles.historyDetails}>{log.details}</span>
@@ -719,7 +718,9 @@ function LandingContent() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
             >
-              {t.landing.notFound}
+              {checkNetworkError
+                ? (language === 'id' ? 'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.' : 'Failed to connect to server. Check your connection and try again.')
+                : t.landing.notFound}
             </motion.div>
           )}
         </motion.div>
@@ -728,6 +729,9 @@ function LandingContent() {
       {/* Footer */}
       <footer className={styles.footer}>
         <p>&copy; {new Date().getFullYear()} Poinkita • {t.landing.heroSubtitle}</p>
+        <div style={{ marginTop: '0.5rem' }}>
+          <CraftedCredit />
+        </div>
       </footer>
 
       {/* Login Modal */}
@@ -792,6 +796,9 @@ function LandingContent() {
             >
               <CircleHelp size={14} /> {t.auth.needHelp}
             </button>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.25rem' }}>
+            <CraftedCredit compact />
           </div>
         </form>
       </Modal>
@@ -862,6 +869,9 @@ function LandingContent() {
             <button type="button" className={styles.formLinkBtn} onClick={() => setActiveModal('LOGIN')}>
               {t.auth.signIn}
             </button>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.25rem' }}>
+            <CraftedCredit compact />
           </div>
         </form>
       </Modal>
