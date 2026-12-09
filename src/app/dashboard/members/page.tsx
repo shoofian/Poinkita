@@ -11,8 +11,9 @@ import { useLanguage } from '@/lib/context/LanguageContext';
 import { useDialog } from '@/components/ui/ConfirmDialog';
 import { Member, Rule, AuditLog } from '@/lib/store';
 import { FaPlus, FaSearch, FaTrash, FaEdit, FaClipboardList, FaFileExcel, FaDownload, FaSort, FaSortUp, FaSortDown, FaExclamationTriangle, FaArchive, FaEllipsisV, FaFileWord, FaQrcode } from 'react-icons/fa';
-import { ScanFace } from 'lucide-react';
+import { ScanFace, MessageCircle } from 'lucide-react';
 import { FaceEnrollModal } from '@/components/face/FaceEnrollModal';
+import { ParentReportModal } from '@/components/members/ParentReportModal';
 import styles from './page.module.css';
 import * as XLSX from 'xlsx';
 import clsx from 'clsx';
@@ -66,6 +67,7 @@ export default function MembersPage() {
 
     // QR Code modal state
     const [qrMember, setQrMember] = useState<Member | null>(null);
+    const [reportMember, setReportMember] = useState<Member | null>(null);
     const [isQrModalOpen, setIsQrModalOpen] = useState(false);
 
     // Face Enrollment modal state
@@ -1372,6 +1374,9 @@ export default function MembersPage() {
                                                 <button type="button" className={styles.cardActionBtn} onClick={() => handleOpenQR(member)}>
                                                     <FaQrcode size={12} /> QR
                                                 </button>
+                                                <button type="button" className={styles.cardActionBtn} onClick={() => setReportMember(member)}>
+                                                    <MessageCircle size={12} /> WA Wali
+                                                </button>
                                                 <button
                                                     type="button"
                                                     className={`${styles.cardActionBtn} ${hasFace ? styles.cardActionEnrolled : ''}`}
@@ -1508,6 +1513,9 @@ export default function MembersPage() {
                                                 </Button>
                                                 <Button variant="ghost" onClick={() => handleOpenQR(member)} title="Lihat QR Code">
                                                     <FaQrcode />
+                                                </Button>
+                                                <Button variant="ghost" onClick={() => setReportMember(member)} title="Laporan Wali Murid">
+                                                    <MessageCircle size={16} />
                                                 </Button>
                                                 <Button
                                                     variant="ghost"
@@ -2039,6 +2047,13 @@ export default function MembersPage() {
                 existingMembers={members}
                 onClose={() => setFaceEnrollMember(null)}
                 onSave={handleSaveFaceDescriptor}
+            />
+
+            {/* Parent WA & Character Report Modal */}
+            <ParentReportModal
+                isOpen={!!reportMember}
+                member={reportMember}
+                onClose={() => setReportMember(null)}
             />
         </div>
     );

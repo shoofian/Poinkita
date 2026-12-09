@@ -7,6 +7,9 @@ import { useDialog } from '@/components/ui/ConfirmDialog';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { FaceEnrollModal } from '@/components/face/FaceEnrollModal';
+import { PinnedClassSelector } from '@/components/ui/PinnedClassSelector';
+import { ParentReportModal } from '@/components/members/ParentReportModal';
+import { computeOnTimeStreak } from '@/lib/attendanceUtils';
 import { AttendanceRecord, AttendanceSettings, AttendanceStatus, Member } from '@/lib/store';
 import {
     loadFaceModels,
@@ -38,12 +41,17 @@ import {
     Trash2,
     Save,
     X,
+    WifiOff,
+    UploadCloud,
+    MessageCircle,
+    Flame,
+    CheckCheck,
 } from 'lucide-react';
 import styles from './page.module.css';
 
 type MainTab = 'SCAN' | 'DAILY' | 'RECAP' | 'SETTINGS';
 type ScanMode = 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
-type AntiSpoofMode = '3D_PASSIVE' | 'CHALLENGE' | 'OFF';
+type AntiSpoofMode = 'ADAPTIVE' | '3D_PASSIVE' | 'CHALLENGE' | 'OFF';
 type MotionChallengeType = 'TURN_LEFT' | 'TURN_RIGHT' | 'SMILE';
 
 interface ScanToast {
@@ -146,6 +154,9 @@ export default function FaceAttendancePage() {
         deleteAttendanceRecord,
         saveAttendanceSettings,
         generateId,
+        offlineQueueCount,
+        isFlushingOfflineQueue,
+        flushOfflineAttendanceQueue,
     } = useStore();
     const { t } = useLanguage();
     const { alert, confirm } = useDialog();
@@ -159,7 +170,8 @@ export default function FaceAttendancePage() {
     // Scan / Camera state
     const [scanMode, setScanMode] = useState<ScanMode>('AUTO');
     const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-    const [antiSpoofMode, setAntiSpoofMode] = useState<AntiSpoofMode>('3D_PASSIVE');
+    const [antiSpoofMode, setAntiSpoofMode] = useState<AntiSpoofMode>('ADAPTIVE');
+    const [reportMember, setReportMember] = useState<Member | null>(null);
     const [saveEvidence, setSaveEvidence] = useState(true);
     const [isKioskMode, setIsKioskMode] = useState(false);
     const [isCameraActive, setIsCameraActive] = useState(false);
@@ -495,9 +507,25 @@ export default function FaceAttendancePage() {
 
             const res = await recordKioskAttendance({
                 memberId: member.id,
+                memberName: member.name,
                 scanMode: mode,
                 evidence: evidencePhoto,
             });
+
+            if (res.queuedOffline) {
+                const dateStr = getLocalDateStr();
+                const timeLabel = formatTimeHHMM(new Date().toISOString());
+                const keyType = res.actionType === 'CHECK_OUT' ? 'CHECK_OUT' : 'CHECK_IN';
+                localWindowDoneRef.current.set(`${member.id}:${dateStr}:${keyType}`, {
+                    label: 'Tersimpan Offline',
+                    time: timeLabel,
+                });
+                playSuccessBeep();
+                const offlineMsg = `Tersimpan Offline: ${member.name} (${timeLabel}) — Menunggu koneksi untuk sinkronisasi`;
+                setHudStatus({ tone: 'warning', text: offlineMsg });
+                showToast({ type: 'warning', message: offlineMsg });
+                return;
+            }
 
             if (!res.success || !res.record) {
                 cooldownMapRef.current.delete(member.id);
@@ -541,6 +569,8 @@ export default function FaceAttendancePage() {
 
             if (res.actionType === 'CHECK_IN') {
                 applyOptionalPointRule(member, res.appliedRuleId, evidencePhoto);
+                const cfg = latestRef.current.attendanceSettings;
+                const currRecs = latestRef.current.attendanceRecords;
                 const timeLabel = formatTimeHHMM(rec.checkInTime);
                 localWindowDoneRef.current.set(`${member.id}:${dateStr}:CHECK_IN`, {
                     label: 'Sudah Presensi Masuk',
@@ -549,9 +579,21 @@ export default function FaceAttendancePage() {
                 playSuccessBeep();
 
                 const isLate = rec.status === 'TERLAMBAT';
+                let streakNote = '';
+                if (!isLate) {
+                    const updatedMemberRecs = [rec, ...currRecs.filter((r) => r.memberId === member.id && r.id !== rec.id)];
+                    const streak = computeOnTimeStreak(updatedMemberRecs);
+                    const milestone = Number(cfg.streakMilestoneDays) || 5;
+                    if (streak > 0 && milestone > 0 && streak % milestone === 0) {
+                        if (cfg.streakRewardRuleId) {
+                            applyOptionalPointRule(member, cfg.streakRewardRuleId);
+                        }
+                        streakNote = ` • 🔥 Streak ${streak} hari!`;
+                    }
+                }
                 const detailMsg = isLate
                     ? `Masuk Tercatat: ${member.name} (${timeLabel}) — Terlambat ${rec.lateMinutes || 0} menit`
-                    : `Masuk Tepat Waktu: ${member.name} (${timeLabel}) • ${confidence}%`;
+                    : `Masuk Tepat Waktu: ${member.name} (${timeLabel}) • ${confidence}%${streakNote}`;
                 setHudStatus({
                     tone: isLate ? 'warning' : 'success',
                     text: detailMsg,
@@ -967,6 +1009,33 @@ export default function FaceAttendancePage() {
                                     });
                                     return;
                                 }
+                            } else if (spoofMode === 'ADAPTIVE') {
+                                const isBorderline = match.distance > 0.41;
+                                const passiveRes = evaluatePassive3DLiveness(member.id, detection, nowMs);
+                                const needsChallenge =
+                                    isBorderline || passiveRes === 'SPOOF_2D' || passiveRes === 'STATIC_WAIT';
+
+                                if (needsChallenge) {
+                                    const chRes = evaluateChallengeLiveness(member.id, detection, nowMs, camFacing);
+                                    if (!chRes.passed) {
+                                        checkingCount++;
+                                        challengePrompt = chRes.promptText;
+                                        overlayItems.push({
+                                            box: detection.box,
+                                            label: `${member.name} • ${chRes.promptText}`,
+                                            color: '#6366f1',
+                                        });
+                                        return;
+                                    }
+                                } else if (passiveRes === 'CHECKING') {
+                                    checkingCount++;
+                                    overlayItems.push({
+                                        box: detection.box,
+                                        label: `${member.name} • Verifikasi Cepat...`,
+                                        color: '#3b82f6',
+                                    });
+                                    return;
+                                }
                             } else if (spoofMode === '3D_PASSIVE') {
                                 const livenessResult = evaluatePassive3DLiveness(member.id, detection, nowMs);
                                 if (livenessResult === 'CHECKING') {
@@ -1199,6 +1268,8 @@ export default function FaceAttendancePage() {
                         ? 0
                         : Math.min(100, Math.round((presentCount / denominator) * 100));
 
+                const streakDays = computeOnTimeStreak(attendanceRecords.filter((r) => r.memberId === m.id));
+
                 return {
                     member: m,
                     hadir,
@@ -1209,6 +1280,7 @@ export default function FaceAttendancePage() {
                     alpa,
                     totalWorkMinutes,
                     attendancePct,
+                    streakDays,
                 };
             })
             .filter((row) => {
@@ -1229,7 +1301,7 @@ export default function FaceAttendancePage() {
             if (recapSort === 'HOURS_DESC') return b.totalWorkMinutes - a.totalWorkMinutes;
             return a.member.name.localeCompare(b.member.name);
         });
-    }, [members, recapPeriodRecords, recapDivision, recapSearch, activeDatesCount, recapCategory, recapSort]);
+    }, [members, attendanceRecords, recapPeriodRecords, recapDivision, recapSearch, activeDatesCount, recapCategory, recapSort]);
 
     // Division-level attendance recap
     const divisionRecapRows = useMemo(() => {
@@ -1383,6 +1455,46 @@ export default function FaceAttendancePage() {
             totalLateMins,
         };
     }, [recapRows]);
+
+    const handleBatchMarkDaily = async (targetStatus: 'HADIR' | 'ALPA') => {
+        if (!isAdmin) return;
+        const pendingRows = dailyRows.filter((row) => !row.record);
+        if (pendingRows.length === 0) {
+            alert({
+                title: 'Semua Sudah Tercatat',
+                message: 'Tidak ada anggota dengan status "Belum Hadir" pada filter dan tanggal ini.',
+                variant: 'info',
+            });
+            return;
+        }
+        const ok = await confirm({
+            title: targetStatus === 'HADIR' ? 'Hadir Serentak' : 'Tandai Belum Hadir → Alpa',
+            message: `Tandai ${pendingRows.length} anggota yang belum absen pada ${dailyDate}${dailyDivision ? ` (${dailyDivision})` : ''} sebagai ${targetStatus}?`,
+            variant: targetStatus === 'ALPA' ? 'danger' : 'warning',
+            confirmLabel: `Ya, Tandai ${pendingRows.length} Anggota`,
+            cancelLabel: t.common.cancel,
+        });
+        if (!ok) return;
+
+        const nowIso = new Date().toISOString();
+        pendingRows.forEach(({ member }) => {
+            upsertAttendanceRecord({
+                id: `ATT__${member.id}__${dailyDate}`,
+                memberId: member.id,
+                date: dailyDate,
+                status: targetStatus,
+                checkInTime: targetStatus === 'HADIR' ? nowIso : undefined,
+                lateMinutes: 0,
+                note: targetStatus === 'HADIR' ? 'Hadir serentak oleh Admin' : 'Alpa massal oleh Admin',
+                recordedBy: currentUser?.id,
+            });
+        });
+
+        showToast({
+            type: targetStatus === 'HADIR' ? 'success' : 'warning',
+            message: `${pendingRows.length} anggota berhasil ditandai ${targetStatus}.`,
+        });
+    };
 
     const handleQuickSetStatus = (member: Member, status: AttendanceStatus) => {
         if (!isAdmin) return;
@@ -1622,6 +1734,8 @@ export default function FaceAttendancePage() {
             lateRuleId: settingsDraft.lateRuleId || undefined,
             checkOutRuleId: settingsDraft.checkOutRuleId || undefined,
             holidays: settingsDraft.holidays || [],
+            streakMilestoneDays: Math.max(1, Number(settingsDraft.streakMilestoneDays) || 5),
+            streakRewardRuleId: settingsDraft.streakRewardRuleId || undefined,
         });
         alert({
             title: t.common.success,
@@ -1845,17 +1959,25 @@ export default function FaceAttendancePage() {
                                         livenessWindowRef.current.clear();
                                         challengeMapRef.current.clear();
                                         setAntiSpoofMode((prev) =>
-                                            prev === '3D_PASSIVE' ? 'CHALLENGE' : prev === 'CHALLENGE' ? 'OFF' : '3D_PASSIVE'
+                                            prev === 'ADAPTIVE'
+                                                ? '3D_PASSIVE'
+                                                : prev === '3D_PASSIVE'
+                                                  ? 'CHALLENGE'
+                                                  : prev === 'CHALLENGE'
+                                                    ? 'OFF'
+                                                    : 'ADAPTIVE'
                                         );
                                     }}
-                                    title="Klik untuk ganti mode: Anti-Foto 3D (otomatis), Tantangan Gerak (anti-video), atau Instan"
+                                    title="Klik untuk ganti mode: Pintar (Adaptif Gerbang), Anti-Foto 3D, Tantangan Gerak, atau Instan"
                                 >
                                     <ScanFace size={14} />{' '}
-                                    {antiSpoofMode === '3D_PASSIVE'
-                                        ? 'Anti-Foto 3D: Aktif'
-                                        : antiSpoofMode === 'CHALLENGE'
-                                          ? 'Tantangan Gerak (Anti-Video)'
-                                          : 'Keamanan: Instan'}
+                                    {antiSpoofMode === 'ADAPTIVE'
+                                        ? 'Pintar (Gerbang)'
+                                        : antiSpoofMode === '3D_PASSIVE'
+                                          ? 'Anti-Foto 3D: Aktif'
+                                          : antiSpoofMode === 'CHALLENGE'
+                                            ? 'Tantangan Gerak (Anti-Video)'
+                                            : 'Keamanan: Instan'}
                                 </button>
                                 <button
                                     type="button"
@@ -1865,6 +1987,38 @@ export default function FaceAttendancePage() {
                                     <ShieldCheck size={14} /> Foto Bukti: {saveEvidence ? 'Simpan' : 'Tidak'}
                                 </button>
                             </div>
+
+                            {offlineQueueCount > 0 && (
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.75rem',
+                                        flexWrap: 'wrap',
+                                        padding: '0.6rem 0.85rem',
+                                        borderRadius: '10px',
+                                        background: '#fef3c7',
+                                        border: '1px solid #f59e0b',
+                                        color: '#92400e',
+                                        fontSize: '0.82rem',
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                                        <WifiOff size={15} /> {offlineQueueCount} scan presensi tersimpan lokal (mode offline)
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        isLoading={isFlushingOfflineQueue}
+                                        onClick={() => void flushOfflineAttendanceQueue()}
+                                    >
+                                        <UploadCloud size={14} /> Sinkronkan Sekarang
+                                    </Button>
+                                </div>
+                            )}
 
                             <div className={`${styles.cameraViewport} ${isKioskMode ? styles.cameraViewportKiosk : ''}`}>
                                 <video
@@ -2049,6 +2203,30 @@ export default function FaceAttendancePage() {
                     </div>
 
                     <div className={styles.cardBody}>
+                        <PinnedClassSelector
+                            divisions={divisions}
+                            selectedDivision={dailyDivision}
+                            onSelectDivision={(div) => {
+                                setDailyDivision(div);
+                                setDailyPage(1);
+                            }}
+                            compact
+                        />
+
+                        {isAdmin && (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                <span className={styles.itemMeta}>Aksi Kilat Kelas ({dailyDivision || 'Semua'}):</span>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                    <Button type="button" variant="secondary" size="sm" onClick={() => void handleBatchMarkDaily('HADIR')}>
+                                        <CheckCheck size={14} /> Hadir Serentak (Belum Absen)
+                                    </Button>
+                                    <Button type="button" variant="ghost" size="sm" style={{ color: 'var(--color-danger)' }} onClick={() => void handleBatchMarkDaily('ALPA')}>
+                                        Tandai Belum Hadir → Alpa
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
+
                         <div className={styles.filtersBar}>
                             <input
                                 type="date"
@@ -2366,6 +2544,13 @@ export default function FaceAttendancePage() {
                     </div>
 
                     <div className={styles.cardBody}>
+                        <PinnedClassSelector
+                            divisions={divisions}
+                            selectedDivision={recapDivision}
+                            onSelectDivision={(div) => setRecapDivision(div)}
+                            compact
+                        />
+
                         {/* Multi-Filter Panel */}
                         <div className={styles.filtersGrid}>
                             <div className={styles.filtersRow}>
@@ -2608,12 +2793,29 @@ export default function FaceAttendancePage() {
                                             <div key={`recap-card-${row.member.id}`} className={styles.mobileRecordCard}>
                                                 <div className={styles.mobileRecordTop}>
                                                     <div>
-                                                        <div className={styles.itemName}>{row.member.name}</div>
+                                                        <div className={styles.itemName}>
+                                                            {row.member.name}
+                                                            {row.streakDays > 0 && (
+                                                                <span style={{ marginLeft: '0.4rem', fontSize: '0.72rem', color: '#ea580c', fontWeight: 700 }}>
+                                                                    🔥 {row.streakDays}h
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                         <div className={styles.itemMeta}>{row.member.division} • Total Jam: {formatDurationMinutes(row.totalWorkMinutes)}</div>
                                                     </div>
-                                                    <strong style={{ fontSize: '0.95rem', color: row.attendancePct >= 80 ? 'var(--color-success)' : row.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
-                                                        {row.attendancePct}%
-                                                    </strong>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                                        <strong style={{ fontSize: '0.95rem', color: row.attendancePct >= 80 ? 'var(--color-success)' : row.attendancePct >= 50 ? '#d97706' : 'var(--color-danger)' }}>
+                                                            {row.attendancePct}%
+                                                        </strong>
+                                                        <button
+                                                            type="button"
+                                                            className={styles.miniBtn}
+                                                            onClick={() => setReportMember(row.member)}
+                                                            title="Laporan Wali Murid"
+                                                        >
+                                                            <MessageCircle size={12} /> Wali
+                                                        </button>
+                                                    </div>
                                                 </div>
                                                 <div className={styles.filterPills}>
                                                     <span className={`${styles.statusBadge} ${styles.badgeHadir}`}>Hadir: {row.hadir}</span>
@@ -2643,12 +2845,13 @@ export default function FaceAttendancePage() {
                                                 <th>Alpa</th>
                                                 <th>Total Jam</th>
                                                 <th>Kehadiran</th>
+                                                <th>Laporan</th>
                                             </tr>
                                         </thead>
                                         <tbody>
                                             {recapRows.length === 0 ? (
                                                 <tr>
-                                                    <td colSpan={9} className={styles.emptyState}>Tidak ada anggota yang sesuai filter.</td>
+                                                    <td colSpan={10} className={styles.emptyState}>Tidak ada anggota yang sesuai filter.</td>
                                                 </tr>
                                             ) : (
                                                 recapRows.map((row) => {
@@ -2661,7 +2864,14 @@ export default function FaceAttendancePage() {
                                                     return (
                                                         <tr key={`recap-row-${row.member.id}`}>
                                                             <td>
-                                                                <div style={{ fontWeight: 700 }}>{row.member.name}</div>
+                                                                <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                                                    <span>{row.member.name}</span>
+                                                                    {row.streakDays > 0 && (
+                                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.18rem', fontSize: '0.7rem', padding: '0.1rem 0.42rem', borderRadius: '999px', background: '#fff7ed', color: '#ea580c', fontWeight: 700 }}>
+                                                                            <Flame size={11} /> {row.streakDays}h
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                                 <div className={styles.itemMeta}>{row.member.id}</div>
                                                             </td>
                                                             <td>{row.member.division}</td>
@@ -2688,6 +2898,15 @@ export default function FaceAttendancePage() {
                                                                     </div>
                                                                     <strong style={{ fontSize: '0.8rem' }}>{row.attendancePct}%</strong>
                                                                 </div>
+                                                            </td>
+                                                            <td>
+                                                                <button
+                                                                    type="button"
+                                                                    className={styles.miniBtn}
+                                                                    onClick={() => setReportMember(row.member)}
+                                                                >
+                                                                    <MessageCircle size={12} /> WA Wali
+                                                                </button>
                                                             </td>
                                                         </tr>
                                                     );
@@ -3012,6 +3231,36 @@ export default function FaceAttendancePage() {
                                 </select>
                             </div>
 
+                            <div className={styles.twoCol}>
+                                <div className={styles.formField}>
+                                    <label className={styles.fieldLabel}>Target Streak Tepat Waktu (Hari)</label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        className={styles.inputControl}
+                                        value={settingsDraft.streakMilestoneDays ?? 5}
+                                        disabled={!isAdmin}
+                                        onChange={(e) => setSettingsDraft({ ...settingsDraft, streakMilestoneDays: Number(e.target.value) })}
+                                    />
+                                </div>
+                                <div className={styles.formField}>
+                                    <label className={styles.fieldLabel}>Bonus Poin Streak (Opsional)</label>
+                                    <select
+                                        className={styles.selectControl}
+                                        value={settingsDraft.streakRewardRuleId || ''}
+                                        disabled={!isAdmin}
+                                        onChange={(e) => setSettingsDraft({ ...settingsDraft, streakRewardRuleId: e.target.value || undefined })}
+                                    >
+                                        <option value="">-- Hanya lencana streak --</option>
+                                        {rules.filter((r) => r.type === 'ACHIEVEMENT').map((r) => (
+                                            <option key={r.id} value={r.id}>
+                                                {r.description} (+{r.points} pts)
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
                             <div className={styles.formField}>
                                 <label className={styles.fieldLabel}>Hari Libur / Tanggal Dikecualikan dari Rekap</label>
                                 {isAdmin && (
@@ -3273,6 +3522,12 @@ export default function FaceAttendancePage() {
                     />
                 </div>
             </Modal>
+
+            <ParentReportModal
+                isOpen={!!reportMember}
+                onClose={() => setReportMember(null)}
+                member={reportMember}
+            />
         </div>
     );
 }

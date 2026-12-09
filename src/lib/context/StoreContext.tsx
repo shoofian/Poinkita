@@ -1,7 +1,8 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES, DEFAULT_ATTENDANCE_SETTINGS, Member, Rule, Transaction, User, AuditLog, Archive, ArchiveMember, WarningRule, Appeal, AppealStatus, AttendanceRecord, AttendanceSettings } from '@/lib/store';
+import { INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES, DEFAULT_ATTENDANCE_SETTINGS, Member, Rule, Transaction, User, AuditLog, Archive, WarningRule, Appeal, AppealStatus, AttendanceRecord, AttendanceSettings, LeaveRequest, PointQuest } from '@/lib/store';
+import { countOfflineScans, enqueueOfflineScan, getOfflineScans, removeOfflineScan } from '@/lib/offlineAttendanceQueue';
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
@@ -60,11 +61,13 @@ interface StoreContextType {
     upsertAttendanceRecord: (record: Omit<AttendanceRecord, 'adminId'> & { adminId?: string }) => void;
     recordKioskAttendance: (params: {
         memberId: string;
+        memberName?: string;
         scanMode: 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
         evidence?: string;
         timeZone?: string;
     }) => Promise<{
         success: boolean;
+        queuedOffline?: boolean;
         alreadyDone?: boolean;
         tooEarlyForAutoCheckout?: boolean;
         waitLeftMinutes?: number;
@@ -75,6 +78,18 @@ interface StoreContextType {
     }>;
     deleteAttendanceRecord: (id: string) => void;
     saveAttendanceSettings: (updates: Partial<AttendanceSettings>) => void;
+    leaveRequests: LeaveRequest[];
+    reviewLeaveRequest: (id: string, status: 'APPROVED' | 'REJECTED') => void;
+    pointQuests: PointQuest[];
+    addPointQuest: (quest: Omit<PointQuest, 'id' | 'status' | 'createdAt' | 'adminId' | 'assignedBy'>) => void;
+    completePointQuest: (id: string) => void;
+    cancelPointQuest: (id: string) => void;
+    pinnedDivisions: string[];
+    togglePinnedDivision: (division: string) => void;
+    setPinnedDivisions: (divisions: string[]) => void;
+    offlineQueueCount: number;
+    isFlushingOfflineQueue: boolean;
+    flushOfflineAttendanceQueue: () => Promise<{ synced: number; failed: number }>;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -93,6 +108,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const [appeals, setAppeals] = useState<Appeal[]>([]);
     const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
     const [attendanceSettingsList, setAttendanceSettingsList] = useState<AttendanceSettings[]>([]);
+    const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+    const [pointQuests, setPointQuests] = useState<PointQuest[]>([]);
+    const [pinnedDivisions, setPinnedDivisionsState] = useState<string[]>([]);
+    const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
+    const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState<boolean>(false);
     const [currentUser, setCurrentUserState] = useState<User | null>(null);
     const [isLoaded, setIsLoaded] = useState(false);
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
@@ -112,6 +132,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         appeals: Appeal[];
         attendanceRecords?: AttendanceRecord[];
         attendanceSettings?: AttendanceSettings[];
+        leaveRequests?: LeaveRequest[];
+        pointQuests?: PointQuest[];
     }) => {
         const storedMembers = localStorage.getItem('members');
         const localFaceMap = new Map<string, number[]>();
@@ -155,6 +177,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setAppeals(serverData.appeals || []);
         setAttendanceRecords(serverData.attendanceRecords || []);
         setAttendanceSettingsList(serverData.attendanceSettings || []);
+        setLeaveRequests(serverData.leaveRequests || []);
+        setPointQuests(serverData.pointQuests || []);
 
         hydratedSnapshotRef.current = JSON.stringify({
             members: migratedMembers,
@@ -166,6 +190,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             users: migratedUsers,
             appeals: serverData.appeals || [],
             attendanceSettings: serverData.attendanceSettings || [],
+            leaveRequests: serverData.leaveRequests || [],
+            pointQuests: serverData.pointQuests || [],
         });
 
         return migratedUsers;
@@ -242,11 +268,57 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : users;
     const filteredAppeals = appeals.filter(a => a.adminId === effectiveAdminId);
     const filteredAttendanceRecords = attendanceRecords.filter(r => r.adminId === effectiveAdminId);
+    const filteredLeaveRequests = leaveRequests.filter(l => l.adminId === effectiveAdminId);
+    const filteredPointQuests = pointQuests.filter(q => q.adminId === effectiveAdminId);
     const currentAttendanceSettings: AttendanceSettings = attendanceSettingsList.find(s => s.adminId === effectiveAdminId) || {
         id: effectiveAdminId || DEFAULT_ADMIN_ID,
         adminId: effectiveAdminId || DEFAULT_ADMIN_ID,
         ...DEFAULT_ATTENDANCE_SETTINGS,
     };
+
+    // Load per-user pinned classes & offline kiosk queue count
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            if (currentUser?.id) {
+                try {
+                    const raw = localStorage.getItem(`poinkita_pinned_divisions_${currentUser.id}`);
+                    const parsed = raw ? JSON.parse(raw) : [];
+                    setPinnedDivisionsState(Array.isArray(parsed) ? parsed : []);
+                } catch {
+                    setPinnedDivisionsState([]);
+                }
+            } else {
+                setPinnedDivisionsState([]);
+            }
+            void countOfflineScans().then(setOfflineQueueCount).catch(() => {});
+        }, 0);
+        return () => window.clearTimeout(timer);
+    }, [currentUser?.id]);
+
+    const setPinnedDivisions = useCallback((divisions: string[]) => {
+        setPinnedDivisionsState(divisions);
+        if (currentUser?.id) {
+            try {
+                localStorage.setItem(`poinkita_pinned_divisions_${currentUser.id}`, JSON.stringify(divisions));
+            } catch {
+                // ignore storage errors
+            }
+        }
+    }, [currentUser?.id]);
+
+    const togglePinnedDivision = useCallback((division: string) => {
+        setPinnedDivisionsState(prev => {
+            const next = prev.includes(division) ? prev.filter(d => d !== division) : [...prev, division];
+            if (currentUser?.id) {
+                try {
+                    localStorage.setItem(`poinkita_pinned_divisions_${currentUser.id}`, JSON.stringify(next));
+                } catch {
+                    // ignore storage errors
+                }
+            }
+            return next;
+        });
+    }, [currentUser?.id]);
 
     const markSyncSuccess = useCallback(() => {
         if (savedResetTimerRef.current !== null) {
@@ -284,6 +356,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 users,
                 appeals,
                 attendanceSettings: attendanceSettingsList,
+                leaveRequests,
+                pointQuests,
             };
 
             const res = await fetch('/api/data', {
@@ -303,7 +377,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             console.error('Failed to sync to server', err);
             markSyncError('Koneksi terputus saat menyimpan');
         }
-    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, currentUser, markSyncError, markSyncSuccess]);
+    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, leaveRequests, pointQuests, currentUser, markSyncError, markSyncSuccess]);
 
     const retrySync = useCallback(() => {
         void syncStoreToServer();
@@ -331,6 +405,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             users,
             appeals,
             attendanceSettings: attendanceSettingsList,
+            leaveRequests,
+            pointQuests,
         });
 
         if (hydratedSnapshotRef.current === currentSnapshot) {
@@ -344,7 +420,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }, 1000);
         return () => clearTimeout(timeout);
 
-    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, currentUser, isLoaded, syncStoreToServer]);
+    }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, leaveRequests, pointQuests, currentUser, isLoaded, syncStoreToServer]);
 
     // Warn before closing/reloading tab while unsaved changes are pending or failed
     useEffect(() => {
@@ -418,6 +494,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setTransactions(prev => prev.filter(t => t.memberId !== id));
         setAuditLogs(prev => prev.filter(l => l.memberId !== id));
         setAttendanceRecords(prev => prev.filter(r => r.memberId !== id));
+        setLeaveRequests(prev => prev.filter(l => l.memberId !== id));
+        setPointQuests(prev => prev.filter(q => q.memberId !== id));
     };
 
     const deleteMembers = (ids: string[]) => {
@@ -425,6 +503,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setTransactions(prev => prev.filter(t => !ids.includes(t.memberId)));
         setAuditLogs(prev => prev.filter(l => !ids.includes(l.memberId)));
         setAttendanceRecords(prev => prev.filter(r => !ids.includes(r.memberId)));
+        setLeaveRequests(prev => prev.filter(l => !ids.includes(l.memberId)));
+        setPointQuests(prev => prev.filter(q => !ids.includes(q.memberId)));
     };
 
     const addRule = (rule: Omit<Rule, 'adminId'> & { adminId?: string }) => {
@@ -658,6 +738,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setAppeals([]);
             setAttendanceRecords([]);
             setAttendanceSettingsList([]);
+            setLeaveRequests([]);
+            setPointQuests([]);
+            setPinnedDivisionsState([]);
             fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
             return;
         }
@@ -699,13 +782,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const recordKioskAttendance = async (params: {
         memberId: string;
+        memberName?: string;
         scanMode: 'AUTO' | 'CHECK_IN' | 'CHECK_OUT';
         evidence?: string;
         timeZone?: string;
     }) => {
+        const timeZone = params.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta';
         setSyncStatus('saving');
         try {
-            const timeZone = params.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta';
             const res = await fetch('/api/attendance', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -718,6 +802,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     clientSettings: currentAttendanceSettings,
                 }),
             });
+            if (res.status >= 500) {
+                throw new Error('Server unreachable');
+            }
             const data = await res.json();
             if (!res.ok || !data.success) {
                 markSyncError(data.error || 'Gagal menyimpan presensi');
@@ -738,9 +825,182 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             markSyncSuccess();
             return data;
         } catch {
-            markSyncError('Koneksi bermasalah saat menyimpan presensi');
-            return { success: false, error: 'Koneksi bermasalah saat menyimpan presensi' };
+            // Resilient Gate Kiosk: queue locally in IndexedDB when offline
+            const nowIso = new Date().toISOString();
+            const queueId = `OFF__${params.memberId}__${Date.now()}`;
+            await enqueueOfflineScan({
+                id: queueId,
+                memberId: params.memberId,
+                memberName: params.memberName,
+                scanMode: params.scanMode,
+                evidence: params.evidence,
+                timeZone,
+                queuedAt: nowIso,
+            });
+            const count = await countOfflineScans().catch(() => 1);
+            setOfflineQueueCount(count);
+            setSyncStatus('idle');
+            return {
+                success: true,
+                queuedOffline: true,
+                actionType: params.scanMode === 'CHECK_OUT' ? 'CHECK_OUT' : 'CHECK_IN',
+            };
         }
+    };
+
+    const isFlushingRef = useRef(false);
+    const flushOfflineAttendanceQueue = useCallback(async (): Promise<{ synced: number; failed: number }> => {
+        if (!currentUser || isFlushingRef.current) return { synced: 0, failed: 0 };
+        isFlushingRef.current = true;
+        setIsFlushingOfflineQueue(true);
+        let synced = 0;
+        let failed = 0;
+
+        try {
+            const queued = await getOfflineScans();
+            if (queued.length === 0) {
+                setOfflineQueueCount(0);
+                return { synced: 0, failed: 0 };
+            }
+
+            setSyncStatus('saving');
+            for (const item of queued) {
+                try {
+                    const res = await fetch('/api/attendance', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            mode: 'KIOSK_SCAN',
+                            memberId: item.memberId,
+                            scanMode: item.scanMode,
+                            evidence: item.evidence,
+                            timeZone: item.timeZone,
+                            clientSettings: currentAttendanceSettings,
+                        }),
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (data.record) {
+                            const savedRec: AttendanceRecord = data.record;
+                            setAttendanceRecords(prev => {
+                                const idx = prev.findIndex(r => r.id === savedRec.id);
+                                if (idx >= 0) {
+                                    const next = [...prev];
+                                    next[idx] = savedRec;
+                                    return next;
+                                }
+                                return [savedRec, ...prev];
+                            });
+                        }
+                        await removeOfflineScan(item.id);
+                        synced++;
+                    } else if (res.status >= 400 && res.status < 500) {
+                        // Drop invalid/unrecoverable client error item so queue doesn't stall forever
+                        await removeOfflineScan(item.id);
+                        failed++;
+                    } else {
+                        failed++;
+                    }
+                } catch {
+                    failed++;
+                }
+            }
+
+            const remaining = await countOfflineScans().catch(() => 0);
+            setOfflineQueueCount(remaining);
+            if (synced > 0 && failed === 0) markSyncSuccess();
+            else if (failed > 0) markSyncError(`${failed} antrean presensi belum tersinkron`);
+        } finally {
+            isFlushingRef.current = false;
+            setIsFlushingOfflineQueue(false);
+        }
+
+        return { synced, failed };
+    }, [currentUser, currentAttendanceSettings, markSyncError, markSyncSuccess]);
+
+    useEffect(() => {
+        if (!currentUser) return;
+        const handleOnline = () => {
+            void flushOfflineAttendanceQueue();
+        };
+        window.addEventListener('online', handleOnline);
+        if (typeof navigator !== 'undefined' && navigator.onLine) {
+            const initTimer = window.setTimeout(() => {
+                void flushOfflineAttendanceQueue();
+            }, 1500);
+            return () => {
+                window.clearTimeout(initTimer);
+                window.removeEventListener('online', handleOnline);
+            };
+        }
+        return () => window.removeEventListener('online', handleOnline);
+    }, [currentUser, flushOfflineAttendanceQueue]);
+
+    const reviewLeaveRequest = (id: string, status: 'APPROVED' | 'REJECTED') => {
+        const leave = leaveRequests.find(l => l.id === id);
+        if (!leave) return;
+        const reviewer = currentUser?.name || currentUser?.id || 'Admin';
+        setLeaveRequests(prev =>
+            prev.map(l => l.id === id ? { ...l, status, reviewedBy: reviewer } : l)
+        );
+        if (status === 'APPROVED') {
+            const recordId = `ATT__${leave.memberId}__${leave.date}`;
+            upsertAttendanceRecord({
+                id: recordId,
+                memberId: leave.memberId,
+                date: leave.date,
+                status: leave.type,
+                lateMinutes: 0,
+                note: `[Izin Online] ${leave.reason}`,
+                checkInEvidence: leave.evidence,
+                recordedBy: currentUser?.id,
+                adminId: leave.adminId,
+            });
+        }
+    };
+
+    const addPointQuest = (quest: Omit<PointQuest, 'id' | 'status' | 'createdAt' | 'adminId' | 'assignedBy'>) => {
+        const adminId = effectiveAdminId || DEFAULT_ADMIN_ID;
+        const now = new Date();
+        const id = `QST-${now.toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
+        const newQuest: PointQuest = {
+            ...quest,
+            id,
+            status: 'ACTIVE',
+            createdAt: now.toISOString(),
+            assignedBy: currentUser?.name || currentUser?.id || 'Admin',
+            adminId,
+        };
+        setPointQuests(prev => [newQuest, ...prev]);
+    };
+
+    const completePointQuest = (id: string) => {
+        const quest = pointQuests.find(q => q.id === id);
+        if (!quest || quest.status !== 'ACTIVE') return;
+        const nowIso = new Date().toISOString();
+        setPointQuests(prev =>
+            prev.map(q => q.id === id ? { ...q, status: 'COMPLETED', completedAt: nowIso } : q)
+        );
+        const recoveryPoints = Math.abs(quest.rewardPoints);
+        updateMemberPoints(quest.memberId, recoveryPoints);
+        const logId = generateId('ACT', 'ACH');
+        const log: AuditLog = {
+            id: logId,
+            timestamp: nowIso,
+            action: 'CREATE',
+            memberId: quest.memberId,
+            contributorId: currentUser?.id || 'unknown',
+            details: `[Pemulihan Poin] ${quest.title}`,
+            points: recoveryPoints,
+            adminId: quest.adminId,
+        };
+        setAuditLogs(prev => [log, ...prev]);
+    };
+
+    const cancelPointQuest = (id: string) => {
+        setPointQuests(prev =>
+            prev.map(q => q.id === id ? { ...q, status: 'CANCELLED' } : q)
+        );
     };
 
     const deleteAttendanceRecord = (id: string) => {
@@ -834,7 +1094,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             addAuditLogs, createArchive, deleteArchive,
             registerUser, registerUsers, updateUser, deleteUser, addAppeal, updateAppealStatus, deleteAppeal, updateMembers, generateId,
             lookupMemberPublic, lookupUser, lookupLogsPublic, lookupAppealsPublic, lookupRulesPublic,
-            upsertAttendanceRecord, recordKioskAttendance, deleteAttendanceRecord, saveAttendanceSettings
+            upsertAttendanceRecord, recordKioskAttendance, deleteAttendanceRecord, saveAttendanceSettings,
+            leaveRequests: filteredLeaveRequests, reviewLeaveRequest,
+            pointQuests: filteredPointQuests, addPointQuest, completePointQuest, cancelPointQuest,
+            pinnedDivisions, togglePinnedDivision, setPinnedDivisions,
+            offlineQueueCount, isFlushingOfflineQueue, flushOfflineAttendanceQueue
         }}>
             {children}
         </StoreContext.Provider>

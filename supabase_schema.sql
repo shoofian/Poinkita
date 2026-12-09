@@ -130,9 +130,45 @@ CREATE TABLE IF NOT EXISTS public."attendanceSettings" (
 );
 
 ALTER TABLE public."attendanceSettings" ADD COLUMN IF NOT EXISTS holidays JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public."attendanceSettings" ADD COLUMN IF NOT EXISTS "streakMilestoneDays" INTEGER DEFAULT 5;
+ALTER TABLE public."attendanceSettings" ADD COLUMN IF NOT EXISTS "streakRewardRuleId" TEXT;
 
 ALTER TABLE public."attendanceRecords" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."attendanceSettings" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Enable read access for all users" ON public."attendanceRecords" FOR ALL USING (true);
 CREATE POLICY "Enable read access for all users" ON public."attendanceSettings" FOR ALL USING (true);
+
+-- 10. Student Leave Requests (Online Izin / Sakit)
+CREATE TABLE IF NOT EXISTS public."leaveRequests" (
+  id TEXT PRIMARY KEY,
+  "memberId" TEXT NOT NULL,
+  date TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'IZIN',
+  reason TEXT NOT NULL,
+  evidence TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  timestamp TIMESTAMPTZ NOT NULL,
+  "adminId" TEXT NOT NULL,
+  "reviewedBy" TEXT
+);
+
+ALTER TABLE public."leaveRequests" ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Enable read access for all users" ON public."leaveRequests" FOR ALL USING (true);
+
+-- 11. Restorative Point Quests (Misi Pemulihan Poin)
+CREATE TABLE IF NOT EXISTS public."pointQuests" (
+  id TEXT PRIMARY KEY,
+  "memberId" TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  "rewardPoints" INTEGER NOT NULL DEFAULT 10,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  "createdAt" TIMESTAMPTZ NOT NULL,
+  "completedAt" TIMESTAMPTZ,
+  "assignedBy" TEXT NOT NULL,
+  "adminId" TEXT NOT NULL
+);
+
+ALTER TABLE public."pointQuests" ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Enable read access for all users" ON public."pointQuests" FOR ALL USING (true);

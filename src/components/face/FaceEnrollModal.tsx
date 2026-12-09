@@ -4,7 +4,15 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Member } from '@/lib/store';
-import { detectSingleFace, loadFaceModels, matchFaceDescriptor } from '@/lib/faceRecognition';
+import {
+    averageDescriptors,
+    detectSingleFace,
+    evaluateFaceQuality,
+    FaceQualityCheck,
+    loadFaceModels,
+    matchFaceDescriptor,
+    sampleVideoBrightness,
+} from '@/lib/faceRecognition';
 import { Camera, RefreshCw, Upload, CheckCircle2, Trash2, Loader2, ScanFace } from 'lucide-react';
 import styles from './FaceEnrollModal.module.css';
 
@@ -29,7 +37,14 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
     const [isCameraReady, setIsCameraReady] = useState(false);
     const [faceDetected, setFaceDetected] = useState(false);
     const [detectedScore, setDetectedScore] = useState<number>(0);
+    const [quality, setQuality] = useState<FaceQualityCheck>({
+        lightingOk: true,
+        distanceOk: false,
+        clarityOk: false,
+        hint: 'Arahkan wajah ke bingkai',
+    });
     const [isCapturing, setIsCapturing] = useState(false);
+    const [burstProgress, setBurstProgress] = useState<string>('');
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     // Upload mode states
@@ -106,12 +121,13 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                     await videoRef.current.play();
                     setIsCameraReady(true);
                 }
-            } catch (err: any) {
+            } catch (err: unknown) {
                 if (cancelled) return;
                 setIsModelLoading(false);
                 console.error('Face enroll camera error:', err);
+                const errName = err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
                 setErrorMsg(
-                    err?.name === 'NotAllowedError'
+                    errName === 'NotAllowedError'
                         ? 'Izin kamera ditolak. Harap izinkan akses kamera di pengaturan browser.'
                         : 'Gagal membuka kamera atau memuat model deteksi wajah.'
                 );
@@ -139,9 +155,11 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                         inputSize: 224,
                         scoreThreshold: 0.5,
                     });
-                    if (!cancelled) {
+                    if (!cancelled && videoRef.current) {
+                        const brightness = sampleVideoBrightness(videoRef.current);
                         setFaceDetected(!!res);
                         setDetectedScore(res ? Math.round(res.score * 100) : 0);
+                        setQuality(evaluateFaceQuality(res, videoRef.current.videoWidth || 640, brightness));
                     }
                 } catch {
                     // ignore transient frame errors
@@ -177,24 +195,40 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
     const handleCaptureAndSave = async () => {
         if (!member || !videoRef.current) return;
         setIsCapturing(true);
+        setBurstProgress('Menyiapkan burst 1/4...');
         setErrorMsg(null);
         try {
-            const result = await detectSingleFace(videoRef.current, {
-                inputSize: 320,
-                scoreThreshold: 0.5,
-            });
-            if (!result) {
+            const samples: number[][] = [];
+            const targetSamples = 4;
+            for (let i = 0; i < 6 && samples.length < targetSamples; i++) {
+                if (!videoRef.current) break;
+                const result = await detectSingleFace(videoRef.current, {
+                    inputSize: 320,
+                    scoreThreshold: 0.5,
+                });
+                if (result) {
+                    samples.push(result.descriptor);
+                    setBurstProgress(`Sampel ${samples.length}/${targetSamples}...`);
+                }
+                if (samples.length < targetSamples) {
+                    await new Promise((r) => window.setTimeout(r, 200));
+                }
+            }
+
+            if (samples.length === 0) {
                 setErrorMsg('Wajah belum terdeteksi jelas. Pastikan pencahayaan cukup dan wajah berada di dalam bingkai.');
                 return;
             }
-            const duplicate = findDuplicateMember(result.descriptor);
+
+            const averagedDescriptor = samples.length === 1 ? samples[0] : averageDescriptors(samples);
+            const duplicate = findDuplicateMember(averagedDescriptor);
             if (duplicate) {
                 setErrorMsg(
                     `Wajah duplikat terdeteksi! Wajah ini cocok (${duplicate.confidence}%) dengan "${duplicate.member.name}" (${duplicate.member.id} • ${duplicate.member.division}). Gunakan wajah lain atau perbarui data anggota tersebut.`
                 );
                 return;
             }
-            onSave(member.id, result.descriptor);
+            onSave(member.id, averagedDescriptor);
             stopCamera();
             onClose();
         } catch (err) {
@@ -202,6 +236,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
             setErrorMsg('Gagal mengekstrak data wajah. Silakan coba lagi.');
         } finally {
             setIsCapturing(false);
+            setBurstProgress('');
         }
     };
 
@@ -391,10 +426,29 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
 
                 <div className={styles.sideFooter}>
                     <div className={styles.desktopTips}>
-                        <span className={styles.desktopTipsTitle}>Panduan Pengambilan Wajah</span>
-                        <span>• Pastikan hanya ada satu wajah menghadap depan di bingkai.</span>
-                        <span>• Pencahayaan merata tanpa bayangan gelap atau silau.</span>
-                        <span>• Sistem otomatis menolak jika wajah sudah terdaftar di anggota lain.</span>
+                        <span className={styles.desktopTipsTitle}>Pemeriksaan Kualitas Real-Time (Burst 4-Frame)</span>
+                        {mode === 'CAMERA' ? (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.15rem' }}>
+                                <span style={{ fontSize: '0.74rem', padding: '0.2rem 0.5rem', borderRadius: '999px', background: quality.lightingOk ? 'var(--color-success-light)' : 'var(--color-danger-light)', color: quality.lightingOk ? 'var(--color-success)' : 'var(--color-danger)', fontWeight: 600 }}>
+                                    {quality.lightingOk ? '✓ Cahaya' : '✗ Cahaya'}
+                                </span>
+                                <span style={{ fontSize: '0.74rem', padding: '0.2rem 0.5rem', borderRadius: '999px', background: quality.distanceOk ? 'var(--color-success-light)' : 'var(--color-bg-hover)', color: quality.distanceOk ? 'var(--color-success)' : 'var(--color-text-muted)', fontWeight: 600 }}>
+                                    {quality.distanceOk ? '✓ Jarak' : '• Dekatkan'}
+                                </span>
+                                <span style={{ fontSize: '0.74rem', padding: '0.2rem 0.5rem', borderRadius: '999px', background: quality.clarityOk ? 'var(--color-success-light)' : 'var(--color-bg-hover)', color: quality.clarityOk ? 'var(--color-success)' : 'var(--color-text-muted)', fontWeight: 600 }}>
+                                    {quality.clarityOk ? '✓ Fokus' : '• Tahan'}
+                                </span>
+                                <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', width: '100%', marginTop: '0.15rem' }}>
+                                    {burstProgress || quality.hint}
+                                </span>
+                            </div>
+                        ) : (
+                            <>
+                                <span>• Pastikan hanya ada satu wajah menghadap depan.</span>
+                                <span>• Pencahayaan merata tanpa bayangan gelap atau silau.</span>
+                                <span>• Sistem otomatis menolak jika wajah sudah terdaftar di anggota lain.</span>
+                            </>
+                        )}
                     </div>
 
                     {errorMsg && <div className={styles.errorBanner}>{errorMsg}</div>}
@@ -416,7 +470,7 @@ export const FaceEnrollModal: React.FC<FaceEnrollModalProps> = ({
                                     disabled={!isCameraReady || isCapturing}
                                     isLoading={isCapturing}
                                 >
-                                    <ScanFace size={16} /> {isEnrolled ? 'Perbarui' : 'Simpan Wajah'}
+                                    <ScanFace size={16} /> {burstProgress || (isEnrolled ? 'Perbarui (4x Burst)' : 'Simpan Wajah (4x Burst)')}
                                 </Button>
                             ) : (
                                 <Button

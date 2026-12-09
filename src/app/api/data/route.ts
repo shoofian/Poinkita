@@ -122,6 +122,8 @@ export async function GET() {
             appeals: storeData.appeals.filter(ap => ap.adminId === adminId),
             attendanceRecords: storeData.attendanceRecords.filter(ar => ar.adminId === adminId),
             attendanceSettings: storeData.attendanceSettings.filter(s => s.adminId === adminId),
+            leaveRequests: (storeData.leaveRequests || []).filter(lr => lr.adminId === adminId),
+            pointQuests: (storeData.pointQuests || []).filter(pq => pq.adminId === adminId),
         });
     } catch (error) {
         return NextResponse.json({ error: 'Failed to fetch data' }, { status: 500 });
@@ -213,6 +215,8 @@ export async function POST(req: Request) {
             // attendanceRecords are handled atomically by /api/attendance to avoid race conditions & payload bloat
             attendanceRecords: currentData.attendanceRecords || [],
             attendanceSettings: mergeTenant(body.attendanceSettings, currentData.attendanceSettings || []),
+            leaveRequests: mergeTenant(body.leaveRequests, currentData.leaveRequests || []),
+            pointQuests: mergeTenant(body.pointQuests, currentData.pointQuests || []),
         };
 
         const result = await saveStoreData(newData, adminId);

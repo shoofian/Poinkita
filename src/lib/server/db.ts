@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import {
     Member, Rule, WarningRule, Transaction, AuditLog, Archive, User, Appeal,
-    AttendanceRecord, AttendanceSettings,
+    AttendanceRecord, AttendanceSettings, LeaveRequest, PointQuest,
     INITIAL_MEMBERS, INITIAL_RULES, INITIAL_USERS, INITIAL_WARNING_RULES
 } from '@/lib/store';
 
@@ -27,6 +27,8 @@ export interface StoreData {
     appeals: Appeal[];
     attendanceRecords: AttendanceRecord[];
     attendanceSettings: AttendanceSettings[];
+    leaveRequests?: LeaveRequest[];
+    pointQuests?: PointQuest[];
 }
 
 const DEFAULT_DATA: StoreData = {
@@ -40,7 +42,80 @@ const DEFAULT_DATA: StoreData = {
     appeals: [],
     attendanceRecords: [],
     attendanceSettings: [],
+    leaveRequests: [],
+    pointQuests: [],
 };
+
+function encodeLeaveAsAppeal(leave: LeaveRequest): Appeal {
+    return {
+        id: leave.id,
+        transactionId: `__LEAVE__${leave.type}__${leave.date}__${encodeURIComponent(leave.reviewedBy || '')}`,
+        memberId: leave.memberId,
+        reason: leave.reason,
+        evidence: leave.evidence,
+        status: leave.status,
+        timestamp: leave.timestamp,
+        adminId: leave.adminId,
+    };
+}
+
+function decodeAppealToLeave(ap: Appeal): LeaveRequest | null {
+    if (!ap.transactionId || !ap.transactionId.startsWith('__LEAVE__')) return null;
+    const parts = ap.transactionId.split('__');
+    // ['', 'LEAVE', type, date, reviewedBy]
+    const type = parts[2] === 'SAKIT' ? 'SAKIT' : 'IZIN';
+    const date = parts[3] || ap.timestamp.slice(0, 10);
+    const reviewedBy = parts[4] ? decodeURIComponent(parts[4]) : undefined;
+    return {
+        id: ap.id,
+        memberId: ap.memberId,
+        date,
+        type,
+        reason: ap.reason,
+        evidence: ap.evidence,
+        status: ap.status,
+        timestamp: ap.timestamp,
+        adminId: ap.adminId,
+        reviewedBy: reviewedBy || undefined,
+    };
+}
+
+function encodeQuestAsAppeal(quest: PointQuest): Appeal {
+    const mappedStatus: Appeal['status'] =
+        quest.status === 'COMPLETED' ? 'APPROVED' : quest.status === 'CANCELLED' ? 'REJECTED' : 'PENDING';
+    return {
+        id: quest.id,
+        transactionId: `__QUEST__${quest.rewardPoints}__${encodeURIComponent(quest.title)}__${encodeURIComponent(quest.assignedBy)}`,
+        memberId: quest.memberId,
+        reason: quest.description || quest.title,
+        status: mappedStatus,
+        timestamp: quest.completedAt || quest.createdAt,
+        adminId: quest.adminId,
+    };
+}
+
+function decodeAppealToQuest(ap: Appeal): PointQuest | null {
+    if (!ap.transactionId || !ap.transactionId.startsWith('__QUEST__')) return null;
+    const parts = ap.transactionId.split('__');
+    // ['', 'QUEST', rewardPoints, encodedTitle, encodedAssignedBy]
+    const rewardPoints = Number(parts[2]) || 10;
+    const title = parts[3] ? decodeURIComponent(parts[3]) : 'Misi Pemulihan';
+    const assignedBy = parts[4] ? decodeURIComponent(parts[4]) : 'Admin';
+    const status: PointQuest['status'] =
+        ap.status === 'APPROVED' ? 'COMPLETED' : ap.status === 'REJECTED' ? 'CANCELLED' : 'ACTIVE';
+    return {
+        id: ap.id,
+        memberId: ap.memberId,
+        title,
+        description: ap.reason,
+        rewardPoints,
+        status,
+        createdAt: ap.timestamp,
+        completedAt: status === 'COMPLETED' ? ap.timestamp : undefined,
+        assignedBy,
+        adminId: ap.adminId,
+    };
+}
 
 export const getStoreData = async (): Promise<StoreData> => {
     if (!supabase) {
@@ -59,7 +134,9 @@ export const getStoreData = async (): Promise<StoreData> => {
             usersRes,
             appealsRes,
             attendanceRecordsRes,
-            attendanceSettingsRes
+            attendanceSettingsRes,
+            leaveRequestsRes,
+            pointQuestsRes
         ] = await Promise.all([
             supabase.from('members').select('*'),
             supabase.from('rules').select('*'),
@@ -70,7 +147,9 @@ export const getStoreData = async (): Promise<StoreData> => {
             supabase.from('users').select('*'),
             supabase.from('appeals').select('*'),
             supabase.from('attendanceRecords').select('*'),
-            supabase.from('attendanceSettings').select('*')
+            supabase.from('attendanceSettings').select('*'),
+            supabase.from('leaveRequests').select('*'),
+            supabase.from('pointQuests').select('*')
         ]);
 
         const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -82,6 +161,34 @@ export const getStoreData = async (): Promise<StoreData> => {
             console.log(`Deleting ${invalidUsers.length} invalid users...`);
             await Promise.all(invalidUsers.map((u: any) => supabase!.from('users').delete().eq('id', u.id)));
         }
+
+        const rawAppeals: Appeal[] = appealsRes.data || [];
+        const realAppeals: Appeal[] = [];
+        const fallbackLeaves: LeaveRequest[] = [];
+        const fallbackQuests: PointQuest[] = [];
+
+        for (const ap of rawAppeals) {
+            const decodedLeave = decodeAppealToLeave(ap);
+            if (decodedLeave) {
+                fallbackLeaves.push(decodedLeave);
+                continue;
+            }
+            const decodedQuest = decodeAppealToQuest(ap);
+            if (decodedQuest) {
+                fallbackQuests.push(decodedQuest);
+                continue;
+            }
+            realAppeals.push(ap);
+        }
+
+        const nativeLeaves: LeaveRequest[] = leaveRequestsRes.error ? [] : (leaveRequestsRes.data || []);
+        const nativeQuests: PointQuest[] = pointQuestsRes.error ? [] : (pointQuestsRes.data || []);
+
+        const mergedLeavesMap = new Map<string, LeaveRequest>();
+        [...fallbackLeaves, ...nativeLeaves].forEach(l => mergedLeavesMap.set(l.id, l));
+
+        const mergedQuestsMap = new Map<string, PointQuest>();
+        [...fallbackQuests, ...nativeQuests].forEach(q => mergedQuestsMap.set(q.id, q));
 
         return {
             members: (membersRes.data || []).map((m: any) => ({
@@ -101,7 +208,7 @@ export const getStoreData = async (): Promise<StoreData> => {
                     : a.memberSnapshots
             })),
             users: validUsers,
-            appeals: appealsRes.data || [],
+            appeals: realAppeals,
             attendanceRecords: attendanceRecordsRes.error ? [] : (attendanceRecordsRes.data || []),
             attendanceSettings: attendanceSettingsRes.error
                 ? []
@@ -111,6 +218,8 @@ export const getStoreData = async (): Promise<StoreData> => {
                         ? JSON.parse(s.holidays)
                         : (Array.isArray(s.holidays) ? s.holidays : [])
                 })),
+            leaveRequests: Array.from(mergedLeavesMap.values()),
+            pointQuests: Array.from(mergedQuestsMap.values()),
         };
     } catch (error) {
         console.error('Error fetching data from Supabase:', error);
@@ -140,6 +249,40 @@ export const saveStoreData = async (
             membersResult = await supabase.from('members').upsert(strippedMembers);
         }
 
+        const extraFallbackAppeals: Appeal[] = [];
+        let leaveTableOk = false;
+        let questTableOk = false;
+
+        // Try native leaveRequests table; fall back cleanly into appeals table if missing
+        const leavesList = data.leaveRequests || [];
+        if (leavesList.length > 0) {
+            const leaveRes = await supabase.from('leaveRequests').upsert(leavesList);
+            if (!leaveRes.error) {
+                leaveTableOk = true;
+            } else {
+                leavesList.forEach(l => extraFallbackAppeals.push(encodeLeaveAsAppeal(l)));
+            }
+        } else {
+            const probe = await supabase.from('leaveRequests').select('id').limit(1);
+            if (!probe.error) leaveTableOk = true;
+        }
+
+        // Try native pointQuests table; fall back cleanly into appeals table if missing
+        const questsList = data.pointQuests || [];
+        if (questsList.length > 0) {
+            const questRes = await supabase.from('pointQuests').upsert(questsList);
+            if (!questRes.error) {
+                questTableOk = true;
+            } else {
+                questsList.forEach(q => extraFallbackAppeals.push(encodeQuestAsAppeal(q)));
+            }
+        } else {
+            const probe = await supabase.from('pointQuests').select('id').limit(1);
+            if (!probe.error) questTableOk = true;
+        }
+
+        const mergedAppealsToSave = [...data.appeals, ...extraFallbackAppeals];
+
         const results = await Promise.all([
             Promise.resolve(membersResult),
             supabase.from('rules').upsert(data.rules),
@@ -151,7 +294,7 @@ export const saveStoreData = async (
                 memberSnapshots: a.memberSnapshots
             }))),
             supabase.from('users').upsert(data.users),
-            supabase.from('appeals').upsert(data.appeals)
+            supabase.from('appeals').upsert(mergedAppealsToSave)
         ]);
 
         for (let i = 0; i < results.length; i++) {
@@ -162,13 +305,16 @@ export const saveStoreData = async (
             }
         }
 
-        // Sync attendanceSettings safely (handle missing table or missing holidays column gracefully)
+        // Sync attendanceSettings safely (handle missing table or missing holidays/streak columns gracefully)
         if (data.attendanceSettings.length > 0) {
             let setRes = await supabase.from('attendanceSettings').upsert(
                 data.attendanceSettings.map(s => ({ ...s, holidays: s.holidays ?? [] }))
             );
-            if (setRes.error && setRes.error.message.toLowerCase().includes('holidays')) {
-                const strippedSettings = data.attendanceSettings.map(({ holidays: _h, ...rest }) => rest);
+            if (setRes.error && (
+                setRes.error.message.toLowerCase().includes('holidays') ||
+                setRes.error.message.toLowerCase().includes('streak')
+            )) {
+                const strippedSettings = data.attendanceSettings.map(({ holidays: _h, streakMilestoneDays: _sm, streakRewardRuleId: _sr, ...rest }) => rest);
                 setRes = await supabase.from('attendanceSettings').upsert(strippedSettings);
             }
             if (setRes.error) {
@@ -206,7 +352,7 @@ export const saveStoreData = async (
             }
         };
 
-        await Promise.all([
+        const deletePromises = [
             deleteMissing('members', data.members),
             deleteMissing('rules', data.rules),
             deleteMissing('warningRules', data.warningRules),
@@ -214,8 +360,12 @@ export const saveStoreData = async (
             deleteMissing('auditLogs', data.auditLogs),
             deleteMissing('archives', data.archives),
             deleteMissing('users', data.users),
-            deleteMissing('appeals', data.appeals)
-        ]);
+            deleteMissing('appeals', mergedAppealsToSave),
+        ];
+        if (leaveTableOk) deletePromises.push(deleteMissing('leaveRequests', leavesList));
+        if (questTableOk) deletePromises.push(deleteMissing('pointQuests', questsList));
+
+        await Promise.all(deletePromises);
 
         return { faceColumnMissing, attendanceTablesMissing };
     } catch (error) {
@@ -282,4 +432,16 @@ export const deleteAttendanceRecordsByMembers = async (
         .delete()
         .in('memberId', memberIds)
         .eq('adminId', adminId);
+};
+
+export const upsertSingleLeaveRequest = async (leave: LeaveRequest): Promise<void> => {
+    if (!supabase) return;
+    const { error } = await supabase.from('leaveRequests').upsert(leave);
+    if (error) {
+        // Fallback into existing appeals table when leaveRequests table is not yet created
+        const { error: fallbackError } = await supabase.from('appeals').upsert(encodeLeaveAsAppeal(leave));
+        if (fallbackError) {
+            throw new Error(fallbackError.message);
+        }
+    }
 };

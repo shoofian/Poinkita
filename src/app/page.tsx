@@ -32,10 +32,16 @@ import {
   X,
   XCircle,
   Clock,
-  Menu
+  Menu,
+  QrCode,
+  Flame,
+  CalendarCheck,
+  Award,
+  FilePlus2
 } from 'lucide-react';
 import styles from './page.module.css';
 import { CraftedCredit } from '@/components/ui/CraftedCredit';
+import { QrScannerModal } from '@/components/ui/QrScannerModal';
 import { useTheme } from '@/lib/context/ThemeContext';
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
@@ -83,7 +89,23 @@ function LandingContent() {
   const [isCheckingPoints, setIsCheckingPoints] = useState(false);
   const [memberLogs, setMemberLogs] = useState<any[]>([]);
   const [memberAppeals, setMemberAppeals] = useState<any[]>([]);
+  const [memberAttendance, setMemberAttendance] = useState<any[]>([]);
+  const [attendanceSummary, setAttendanceSummary] = useState<{ hadir: number; terlambat: number; izin: number; sakit: number; alpa: number; streakDays: number } | null>(null);
+  const [memberLeaves, setMemberLeaves] = useState<any[]>([]);
+  const [memberQuests, setMemberQuests] = useState<any[]>([]);
+  const [portalTab, setPortalTab] = useState<'POINTS' | 'ATTENDANCE' | 'QUESTS'>('POINTS');
   const [contributorNames, setContributorNames] = useState<Record<string, string>>({});
+  const [isQrScanOpen, setIsQrScanOpen] = useState(false);
+
+  // Student Leave Request Modal State
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
+  const [leaveType, setLeaveType] = useState<'IZIN' | 'SAKIT'>('IZIN');
+  const [leaveDate, setLeaveDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveEvidence, setLeaveEvidence] = useState<string | null>(null);
+  const [isLeaveSubmitting, setIsLeaveSubmitting] = useState(false);
+  const [leaveSuccess, setLeaveSuccess] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
 
   // Appeal Modal State
   const [isAppealModalOpen, setIsAppealModalOpen] = useState(false);
@@ -323,6 +345,10 @@ function LandingContent() {
           setMemberLogs(data.logs || []);
           setMemberAppeals(data.appeals || []);
           setMemberRules(data.rules || []);
+          setMemberAttendance(data.attendanceRecords || []);
+          setAttendanceSummary(data.attendanceSummary || null);
+          setMemberLeaves(data.leaveRequests || []);
+          setMemberQuests(data.pointQuests || []);
           setContributorNames(data.contributors || {});
           return;
         }
@@ -332,6 +358,10 @@ function LandingContent() {
       setMemberLogs([]);
       setMemberAppeals([]);
       setMemberRules([]);
+      setMemberAttendance([]);
+      setAttendanceSummary(null);
+      setMemberLeaves([]);
+      setMemberQuests([]);
       setContributorNames({});
     } catch (err) {
       console.error('Public lookup failed:', err);
@@ -341,9 +371,66 @@ function LandingContent() {
       setMemberLogs([]);
       setMemberAppeals([]);
       setMemberRules([]);
+      setMemberAttendance([]);
+      setAttendanceSummary(null);
+      setMemberLeaves([]);
+      setMemberQuests([]);
       setContributorNames({});
     } finally {
       setIsCheckingPoints(false);
+    }
+  };
+
+  const handleLeaveFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setIsCompressing(true);
+      const compressed = await compressImage(file, 640, 0.65);
+      setLeaveEvidence(compressed);
+    } catch (err) {
+      console.error('Failed to compress leave photo:', err);
+    } finally {
+      setIsCompressing(false);
+    }
+  };
+
+  const handleLeaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkResult) return;
+    setIsLeaveSubmitting(true);
+    setLeaveError('');
+    try {
+      const res = await fetch('/api/public/leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: checkResult.id,
+          birthDate: checkBirthDate,
+          date: leaveDate,
+          type: leaveType,
+          reason: leaveReason,
+          evidence: leaveEvidence || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.leaveRequest) {
+        setMemberLeaves(prev => [data.leaveRequest, ...prev]);
+        setLeaveSuccess(true);
+        setLeaveReason('');
+        setLeaveEvidence(null);
+        window.setTimeout(() => {
+          setIsLeaveModalOpen(false);
+          setLeaveSuccess(false);
+          setPortalTab('ATTENDANCE');
+        }, 1400);
+      } else {
+        setLeaveError(data.error || 'Gagal mengirim pengajuan izin');
+      }
+    } catch {
+      setLeaveError('Koneksi bermasalah. Silakan coba lagi.');
+    } finally {
+      setIsLeaveSubmitting(false);
     }
   };
 
@@ -591,14 +678,27 @@ function LandingContent() {
           <h2 className={styles.checkerTitle}>{t.landing.checkerTitle}</h2>
           <p className={styles.checkerDesc}>{t.landing.checkerDesc}</p>
           <form className={styles.checkerForm} onSubmit={handleCheckPoints}>
-            <Input
-              label={t.landing.memberId}
-              placeholder="e.g. MEM-20260210-001"
-              required
-              value={checkId}
-              onChange={(e) => setCheckId(e.target.value)}
-              icon={<ShieldCheck size={18} />}
-            />
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', width: '100%' }}>
+              <div style={{ flex: 1 }}>
+                <Input
+                  label={t.landing.memberId}
+                  placeholder="e.g. MEM-20260210-001"
+                  required
+                  value={checkId}
+                  onChange={(e) => setCheckId(e.target.value)}
+                  icon={<ShieldCheck size={18} />}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setIsQrScanOpen(true)}
+                title={language === 'id' ? 'Scan QR Kartu Anggota' : 'Scan Member Card QR'}
+                style={{ minHeight: '42px', whiteSpace: 'nowrap' }}
+              >
+                <QrCode size={18} /> {language === 'id' ? 'Scan QR' : 'Scan QR'}
+              </Button>
+            </div>
             <Input
               type="date"
               label={t.landing.birthDate || 'Tanggal Lahir'}
@@ -634,8 +734,24 @@ function LandingContent() {
                     <div className={`${styles.resultPointsValue} ${checkResult.totalPoints >= 0 ? styles.pointsPositive : styles.pointsNegative}`}>
                       {checkResult.totalPoints} {t.transactions.pts}
                     </div>
+                    {attendanceSummary && attendanceSummary.streakDays > 0 && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', background: '#fff7ed', color: '#ea580c', fontSize: '0.75rem', fontWeight: 700 }}>
+                        <Flame size={13} /> Streak Tepat Waktu: {attendanceSummary.streakDays} hari
+                      </div>
+                    )}
                   </div>
-                  <div className={styles.resultActions}>
+                  <div className={styles.resultActions} style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setLeaveError('');
+                        setLeaveSuccess(false);
+                        setIsLeaveModalOpen(true);
+                      }}
+                    >
+                      <FilePlus2 size={15} /> {language === 'id' ? 'Ajukan Izin / Sakit' : 'Request Leave'}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -647,7 +763,78 @@ function LandingContent() {
                   </div>
                 </div>
 
-                {memberLogs.length > 0 && (
+                {/* Portal Sub-Tabs */}
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginTop: '1rem', marginBottom: '0.75rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => setPortalTab('POINTS')}
+                    style={{
+                      padding: '0.4rem 0.85rem',
+                      borderRadius: '9999px',
+                      border: '1px solid var(--color-border)',
+                      background: portalTab === 'POINTS' ? 'var(--color-primary)' : 'var(--color-surface)',
+                      color: portalTab === 'POINTS' ? '#fff' : 'var(--color-text-secondary)',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.35rem',
+                    }}
+                  >
+                    <History size={14} /> {language === 'id' ? `Riwayat Poin (${memberLogs.length})` : `Points History (${memberLogs.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortalTab('ATTENDANCE')}
+                    style={{
+                      padding: '0.4rem 0.85rem',
+                      borderRadius: '9999px',
+                      border: '1px solid var(--color-border)',
+                      background: portalTab === 'ATTENDANCE' ? 'var(--color-primary)' : 'var(--color-surface)',
+                      color: portalTab === 'ATTENDANCE' ? '#fff' : 'var(--color-text-secondary)',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.35rem',
+                    }}
+                  >
+                    <CalendarCheck size={14} /> {language === 'id' ? `Kehadiran (${memberAttendance.length})` : `Attendance (${memberAttendance.length})`}
+                  </button>
+                  {memberQuests.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPortalTab('QUESTS')}
+                      style={{
+                        padding: '0.4rem 0.85rem',
+                        borderRadius: '9999px',
+                        border: '1px solid var(--color-border)',
+                        background: portalTab === 'QUESTS' ? 'var(--color-primary)' : 'var(--color-surface)',
+                        color: portalTab === 'QUESTS' ? '#fff' : 'var(--color-text-secondary)',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                      }}
+                    >
+                      <Award size={14} /> {language === 'id' ? `Misi Pemulihan (${memberQuests.length})` : `Quests (${memberQuests.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {portalTab === 'POINTS' && memberLogs.length === 0 && (
+                  <div className={styles.publicHistory}>
+                    <div style={{ fontSize: '0.83rem', color: 'var(--color-text-muted)', padding: '0.6rem 0' }}>
+                      Belum ada riwayat transaksi poin.
+                    </div>
+                  </div>
+                )}
+
+                {portalTab === 'POINTS' && memberLogs.length > 0 && (
                   <div className={styles.publicHistory}>
                     <h4 className={styles.historyTitle}>
                       <History size={16} /> {t.members.historyTitle}
@@ -705,6 +892,141 @@ function LandingContent() {
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {portalTab === 'ATTENDANCE' && (
+                  <div className={styles.publicHistory}>
+                    {attendanceSummary && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem' }}>
+                        <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: 'var(--color-success-light)', color: 'var(--color-success)', fontSize: '0.76rem', fontWeight: 700 }}>
+                          Hadir: {attendanceSummary.hadir}
+                        </span>
+                        <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: '#fef3c7', color: '#d97706', fontSize: '0.76rem', fontWeight: 700 }}>
+                          Terlambat: {attendanceSummary.terlambat}
+                        </span>
+                        <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: '#e0f2fe', color: '#0284c7', fontSize: '0.76rem', fontWeight: 700 }}>
+                          Izin: {attendanceSummary.izin}
+                        </span>
+                        <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: '#f3e8ff', color: '#7e22ce', fontSize: '0.76rem', fontWeight: 700 }}>
+                          Sakit: {attendanceSummary.sakit}
+                        </span>
+                        <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: 'var(--color-danger-light)', color: 'var(--color-danger)', fontSize: '0.76rem', fontWeight: 700 }}>
+                          Alpa: {attendanceSummary.alpa}
+                        </span>
+                      </div>
+                    )}
+
+                    {memberLeaves.length > 0 && (
+                      <div style={{ marginBottom: '0.85rem' }}>
+                        <h4 className={styles.historyTitle}>
+                          <FilePlus2 size={15} /> Pengajuan Izin / Sakit Saya
+                        </h4>
+                        <div className={styles.historyList}>
+                          {memberLeaves.map((lv) => (
+                            <div key={lv.id} className={styles.historyItem}>
+                              <div className={styles.historyMain}>
+                                <div className={styles.historyMeta}>
+                                  <span className={styles.historyDate}>{lv.date}</span>
+                                  <span className={styles.historyContributor}>• {lv.type}</span>
+                                </div>
+                                <span className={styles.historyDetails}>{lv.reason}</span>
+                              </div>
+                              <div className={styles.historySide}>
+                                <span style={{
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  padding: '0.2rem 0.55rem',
+                                  borderRadius: '9999px',
+                                  background: lv.status === 'APPROVED' ? 'var(--color-success-light)' : lv.status === 'REJECTED' ? 'var(--color-danger-light)' : '#fef3c7',
+                                  color: lv.status === 'APPROVED' ? 'var(--color-success)' : lv.status === 'REJECTED' ? 'var(--color-danger)' : '#d97706',
+                                }}>
+                                  {lv.status === 'APPROVED' ? 'Disetujui' : lv.status === 'REJECTED' ? 'Ditolak' : 'Menunggu'}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <h4 className={styles.historyTitle}>
+                      <CalendarCheck size={15} /> Riwayat Presensi Terbaru
+                    </h4>
+                    {memberAttendance.length === 0 ? (
+                      <div style={{ fontSize: '0.83rem', color: 'var(--color-text-muted)', padding: '0.6rem 0' }}>
+                        Belum ada catatan presensi.
+                      </div>
+                    ) : (
+                      <div className={styles.historyList}>
+                        {memberAttendance.slice(0, 20).map((rec) => (
+                          <div key={rec.id} className={styles.historyItem}>
+                            <div className={styles.historyMain}>
+                              <div className={styles.historyMeta}>
+                                <span className={styles.historyDate}>{rec.date}</span>
+                                {rec.checkInTime && (
+                                  <span className={styles.historyContributor}>
+                                    • Masuk {new Date(rec.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                                {rec.checkOutTime && (
+                                  <span className={styles.historyContributor}>
+                                    • Pulang {new Date(rec.checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                              </div>
+                              {rec.note && <span className={styles.historyDetails}>{rec.note}</span>}
+                            </div>
+                            <div className={styles.historySide}>
+                              <span style={{
+                                fontSize: '0.73rem',
+                                fontWeight: 700,
+                                padding: '0.2rem 0.55rem',
+                                borderRadius: '9999px',
+                                background: rec.status === 'HADIR' ? 'var(--color-success-light)' : rec.status === 'ALPA' ? 'var(--color-danger-light)' : '#fef3c7',
+                                color: rec.status === 'HADIR' ? 'var(--color-success)' : rec.status === 'ALPA' ? 'var(--color-danger)' : '#d97706',
+                              }}>
+                                {rec.status}{rec.lateMinutes > 0 ? ` (${rec.lateMinutes}m)` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {portalTab === 'QUESTS' && (
+                  <div className={styles.publicHistory}>
+                    <h4 className={styles.historyTitle}>
+                      <Award size={15} /> Misi Pemulihan Poin
+                    </h4>
+                    <div className={styles.historyList}>
+                      {memberQuests.map((q) => (
+                        <div key={q.id} className={styles.historyItem}>
+                          <div className={styles.historyMain}>
+                            <div className={styles.historyMeta}>
+                              <span className={styles.historyDate}>{q.title}</span>
+                              <span className={styles.historyContributor}>• Oleh {q.assignedBy}</span>
+                            </div>
+                            <span className={styles.historyDetails}>{q.description}</span>
+                          </div>
+                          <div className={styles.historySide}>
+                            <span className={`${styles.historyPoints} ${styles.pointsPositive}`}>+{q.rewardPoints}</span>
+                            <span style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              padding: '0.2rem 0.5rem',
+                              borderRadius: '9999px',
+                              background: q.status === 'COMPLETED' ? 'var(--color-success-light)' : '#e0e7ff',
+                              color: q.status === 'COMPLETED' ? 'var(--color-success)' : '#4338ca',
+                            }}>
+                              {q.status === 'COMPLETED' ? 'Selesai ✓' : q.status === 'CANCELLED' ? 'Batal' : 'Aktif'}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -940,6 +1262,105 @@ function LandingContent() {
           </div>
           <Button type="submit" variant="primary" isLoading={appealSuccess || isCompressing} disabled={appealSuccess || isCompressing} className="w-full">
             <Scale size={18} /> {t.transactions.submitAppeal}
+          </Button>
+        </form>
+      </Modal>
+
+      {/* QR Scanner Modal for Student Card */}
+      <QrScannerModal
+        isOpen={isQrScanOpen}
+        onClose={() => setIsQrScanOpen(false)}
+        onScanSuccess={(decoded) => setCheckId(decoded)}
+      />
+
+      {/* Online Leave Request Modal */}
+      <Modal
+        isOpen={isLeaveModalOpen}
+        onClose={() => setIsLeaveModalOpen(false)}
+        title={language === 'id' ? 'Ajukan Izin / Sakit Online' : 'Submit Leave / Sick Request'}
+      >
+        <form onSubmit={handleLeaveSubmit} className={styles.formBody}>
+          {leaveSuccess && (
+            <div className={styles.formSuccess}>
+              <CheckCircle2 size={18} /> Pengajuan izin berhasil dikirim &amp; menunggu persetujuan guru!
+            </div>
+          )}
+          {leaveError && <div className={styles.formError}>{leaveError}</div>}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <div>
+              <label className={styles.textareaLabel}>Jenis</label>
+              <select
+                value={leaveType}
+                onChange={(e) => setLeaveType(e.target.value as 'IZIN' | 'SAKIT')}
+                disabled={leaveSuccess}
+                style={{
+                  width: '100%',
+                  padding: '0.6rem 0.75rem',
+                  borderRadius: '8px',
+                  border: '1px solid var(--color-border)',
+                  background: 'var(--color-surface)',
+                  color: 'var(--color-text-main)',
+                }}
+              >
+                <option value="IZIN">Izin</option>
+                <option value="SAKIT">Sakit</option>
+              </select>
+            </div>
+            <Input
+              type="date"
+              label="Tanggal"
+              value={leaveDate}
+              onChange={(e) => setLeaveDate(e.target.value)}
+              disabled={leaveSuccess}
+              required
+            />
+          </div>
+
+          <div className={styles.textareaGroup}>
+            <label className={styles.textareaLabel}>Alasan / Keterangan</label>
+            <textarea
+              className={styles.textarea}
+              placeholder="Contoh: Demam tinggi, surat dokter terlampir"
+              required
+              rows={3}
+              value={leaveReason}
+              onChange={(e) => setLeaveReason(e.target.value)}
+              disabled={leaveSuccess}
+            />
+          </div>
+
+          <div className={styles.evidenceGroup}>
+            <label className={styles.textareaLabel}>Foto Surat Keterangan (Opsional)</label>
+            {leaveEvidence ? (
+              <div className={styles.evidencePreview}>
+                <img src={leaveEvidence} alt="Surat Keterangan" className={styles.previewImg} />
+                <button
+                  type="button"
+                  className={styles.removeBtn}
+                  onClick={() => setLeaveEvidence(null)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <label className={styles.uploadBox}>
+                <Camera size={24} />
+                <p>Unggah foto surat izin / surat dokter</p>
+                <span>Format gambar, otomatis dikompres</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleLeaveFileChange}
+                  style={{ display: 'none' }}
+                />
+              </label>
+            )}
+          </div>
+
+          <Button type="submit" variant="primary" isLoading={isLeaveSubmitting || isCompressing} disabled={leaveSuccess || isCompressing} className="w-full">
+            <FilePlus2 size={17} /> Kirim Pengajuan
           </Button>
         </form>
       </Modal>

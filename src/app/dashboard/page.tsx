@@ -35,13 +35,14 @@ import {
     Loader2,
     X,
     ScanFace,
-    PlusCircle
+    PlusCircle,
+    Award
 } from 'lucide-react';
 
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
 export default function DashboardPage() {
-    const { members, auditLogs, warningRules, users, appeals, addAuditLogs, currentUser, generateId } = useStore();
+    const { members, auditLogs, warningRules, users, appeals, addAuditLogs, addPointQuest, currentUser, generateId } = useStore();
     const { t, language } = useLanguage();
     const { alert } = useDialog();
     const [rankFilter, setRankFilter] = React.useState<'day' | 'week' | 'month' | 'year'>('week');
@@ -848,6 +849,33 @@ export default function DashboardPage() {
                 title={t.dashboard.confirmAction}
                 footer={
                     <>
+                        <Button
+                            variant="ghost"
+                            style={{ marginRight: 'auto', color: 'var(--color-primary)' }}
+                            onClick={() => {
+                                if (!selectedMemberForWarning) return;
+                                const noteTitle = warningActionNote.trim() || 'Tugas Pembinaan Karakter & Kedisiplinan';
+                                addPointQuest({
+                                    memberId: selectedMemberForWarning.id,
+                                    title: noteTitle.slice(0, 60),
+                                    description: `Misi pemulihan poin untuk ${selectedMemberForWarning.name}: ${noteTitle}`,
+                                    rewardPoints: 10,
+                                });
+                                setIsActionModalOpen(false);
+                                setSelectedMemberForWarning(null);
+                                setWarningActionNote('');
+                                setWarningActionImage(null);
+                                alert({
+                                    title: language === 'id' ? 'Misi Pemulihan Dibuat' : 'Restorative Quest Assigned',
+                                    message: language === 'id'
+                                        ? `Misi pemulihan (+10 pts) telah diberikan kepada ${selectedMemberForWarning.name}. Kelola penyelesaiannya di menu Banding & Pembinaan.`
+                                        : `Restorative quest (+10 pts) assigned to ${selectedMemberForWarning.name}.`,
+                                    variant: 'success',
+                                });
+                            }}
+                        >
+                            <Award size={15} /> {language === 'id' ? '+ Misi Pemulihan (+10)' : '+ Restorative Quest'}
+                        </Button>
                         <Button variant="secondary" onClick={() => setIsActionModalOpen(false)}>{t.common.cancel}</Button>
                         <Button onClick={handleConfirmWarning}>{t.dashboard.saveConfirmation}</Button>
                     </>

@@ -202,6 +202,70 @@ export function euclideanDistance(a: number[], b: number[]): number {
     return Math.sqrt(sum);
 }
 
+export function averageDescriptors(descriptors: number[][]): number[] {
+    if (descriptors.length === 0) return [];
+    const dim = descriptors[0].length;
+    const sum = new Array<number>(dim).fill(0);
+    for (const d of descriptors) {
+        if (d.length !== dim) continue;
+        for (let i = 0; i < dim; i++) {
+            sum[i] += d[i];
+        }
+    }
+    return sum.map((v) => v / descriptors.length);
+}
+
+export function sampleVideoBrightness(video: HTMLVideoElement): number {
+    if (!video.videoWidth || !video.videoHeight) return 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 36;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return 128;
+    ctx.drawImage(video, 0, 0, 48, 36);
+    const data = ctx.getImageData(0, 0, 48, 36).data;
+    let lumSum = 0;
+    const pixelCount = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+        lumSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    return lumSum / Math.max(1, pixelCount);
+}
+
+export interface FaceQualityCheck {
+    lightingOk: boolean;
+    distanceOk: boolean;
+    clarityOk: boolean;
+    hint: string;
+}
+
+export function evaluateFaceQuality(
+    detection: FaceDetectionResult | null,
+    videoWidth: number,
+    brightness: number
+): FaceQualityCheck {
+    const lightingOk = brightness >= 45 && brightness <= 232;
+    if (!detection) {
+        return {
+            lightingOk,
+            distanceOk: false,
+            clarityOk: false,
+            hint: !lightingOk
+                ? (brightness < 45 ? 'Cahaya terlalu gelap' : 'Cahaya terlalu silau')
+                : 'Arahkan wajah lurus ke kamera',
+        };
+    }
+    const widthRatio = detection.box.width / Math.max(1, videoWidth);
+    const distanceOk = widthRatio >= 0.17;
+    const clarityOk = detection.score >= 0.62;
+    let hint = 'Kualitas wajah optimal ✓';
+    if (!lightingOk) hint = brightness < 45 ? 'Pencahayaan terlalu gelap' : 'Pencahayaan terlalu silau';
+    else if (!distanceOk) hint = 'Dekatkan wajah sedikit ke kamera';
+    else if (!clarityOk) hint = 'Tahan sebentar agar wajah fokus';
+
+    return { lightingOk, distanceOk, clarityOk, hint };
+}
+
 export function matchFaceDescriptor(
     queryDescriptor: number[],
     members: Member[],

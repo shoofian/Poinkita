@@ -134,6 +134,38 @@ export interface AttendanceSettings {
   lateRuleId?: string;
   checkOutRuleId?: string;
   holidays?: string[]; // YYYY-MM-DD dates excluded from recap denominators
+  streakMilestoneDays?: number; // consecutive on-time days needed for streak bonus
+  streakRewardRuleId?: string; // optional achievement rule applied when milestone hit
+}
+
+export type LeaveRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface LeaveRequest {
+  id: string;
+  memberId: string;
+  date: string; // YYYY-MM-DD
+  type: 'IZIN' | 'SAKIT';
+  reason: string;
+  evidence?: string;
+  status: LeaveRequestStatus;
+  timestamp: string;
+  adminId: string;
+  reviewedBy?: string;
+}
+
+export type PointQuestStatus = 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+
+export interface PointQuest {
+  id: string;
+  memberId: string;
+  title: string;
+  description: string;
+  rewardPoints: number;
+  status: PointQuestStatus;
+  createdAt: string;
+  completedAt?: string;
+  assignedBy: string;
+  adminId: string;
 }
 
 export const DEFAULT_ATTENDANCE_SETTINGS: Omit<AttendanceSettings, 'id' | 'adminId'> = {
@@ -142,6 +174,7 @@ export const DEFAULT_ATTENDANCE_SETTINGS: Omit<AttendanceSettings, 'id' | 'admin
   checkOutStart: '15:00',
   minCheckoutIntervalMinutes: 30,
   holidays: [],
+  streakMilestoneDays: 5,
 };
 
 export const INITIAL_WARNING_RULES: WarningRule[] = [];

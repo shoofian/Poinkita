@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getStoreData } from '@/lib/server/db';
+import { computeAttendanceSummary } from '@/lib/attendanceUtils';
 
 export async function POST(req: Request) {
     try {
@@ -26,6 +27,21 @@ export async function POST(req: Request) {
         const logs = data.auditLogs.filter((l) => l.memberId === member.id);
         const appeals = data.appeals.filter((a) => a.memberId === member.id);
         const rules = data.rules.filter((r) => r.adminId === member.adminId);
+        const memberAttendance = data.attendanceRecords
+            .filter((r) => r.memberId === member.id)
+            .sort((a, b) => b.date.localeCompare(a.date));
+        const attendanceSummary = computeAttendanceSummary(memberAttendance);
+        // Strip photo blobs from public attendance payload to keep response lightweight
+        const safeAttendanceRecords = memberAttendance.slice(0, 60).map(
+            ({ checkInEvidence: _ce, checkOutEvidence: _oe, ...rest }) => rest
+        );
+        const leaveRequests = (data.leaveRequests || [])
+            .filter((lr) => lr.memberId === member.id)
+            .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        const pointQuests = (data.pointQuests || [])
+            .filter((pq) => pq.memberId === member.id)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
         const contributors: Record<string, string> = {};
         for (const u of data.users) {
             if (u.id === member.adminId || u.adminId === member.adminId) {
@@ -40,6 +56,10 @@ export async function POST(req: Request) {
             appeals,
             rules,
             contributors,
+            attendanceRecords: safeAttendanceRecords,
+            attendanceSummary,
+            leaveRequests,
+            pointQuests,
         });
     } catch (err) {
         console.error('Public lookup error:', err);

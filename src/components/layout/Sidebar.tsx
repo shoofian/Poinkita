@@ -38,8 +38,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     const router = useRouter();
     const { t, language, setLanguage } = useLanguage();
     const { theme, toggleTheme } = useTheme();
-    const { currentUser, setCurrentUser, appeals, syncStatus, syncError, retrySync } = useStore();
-    const pendingAppealsCount = (appeals || []).filter(a => a.status === 'PENDING').length;
+    const { currentUser, setCurrentUser, appeals, leaveRequests, syncStatus, syncError, retrySync } = useStore();
+    const pendingAppealsCount =
+        (appeals || []).filter(a => a.status === 'PENDING').length +
+        (leaveRequests || []).filter(l => l.status === 'PENDING').length;
 
     const MENU_ITEMS = [
         { label: t.sidebar.dashboard, href: '/dashboard', icon: Home },

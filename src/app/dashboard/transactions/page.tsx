@@ -10,6 +10,7 @@ import { useDialog } from '@/components/ui/ConfirmDialog';
 import { FaSearch, FaHistory, FaTrash, FaPlus, FaMinus, FaCamera, FaTimes, FaImage, FaSpinner, FaQrcode } from 'react-icons/fa';
 import { ScanFace } from 'lucide-react';
 import { Member, Rule } from '@/lib/store';
+import { PinnedClassSelector } from '@/components/ui/PinnedClassSelector';
 import styles from './page.module.css';
 
 // Image compression helper
@@ -164,6 +165,7 @@ export default function TransactionsPage() {
     const { confirm, alert } = useDialog();
 
     const [memberSearch, setMemberSearch] = useState('');
+    const [selectedDivision, setSelectedDivision] = useState('');
     const [selectedMember, setSelectedMember] = useState<Member | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [step, setStep] = useState<'TYPE' | 'RULE'>('TYPE');
@@ -244,10 +246,15 @@ export default function TransactionsPage() {
         }
     }, [isScannerOpen]);
 
-    const filteredMembers = members.filter(m =>
-        m.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
-        m.id.toLowerCase().includes(memberSearch.toLowerCase())
-    );
+    const divisions = Array.from(new Set(members.map(m => m.division))).sort();
+
+    const filteredMembers = members.filter(m => {
+        const matchesDivision = !selectedDivision || m.division === selectedDivision;
+        const matchesSearch =
+            m.name.toLowerCase().includes(memberSearch.toLowerCase()) ||
+            m.id.toLowerCase().includes(memberSearch.toLowerCase());
+        return matchesDivision && matchesSearch;
+    });
 
     const searchTerms = ruleSearch.toLowerCase().split(/\s+/).filter(Boolean);
     const filteredRules = rules.filter(r => {
@@ -527,6 +534,14 @@ export default function TransactionsPage() {
                     </div>
                 ) : null}
                 <div className={styles.panelHeader}>
+                    <div style={{ marginBottom: '0.75rem' }}>
+                        <PinnedClassSelector
+                            divisions={divisions}
+                            selectedDivision={selectedDivision}
+                            onSelectDivision={setSelectedDivision}
+                            compact
+                        />
+                    </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <h2 className={styles.panelTitle}>{t.transactions.selectMember}</h2>
                         {filteredMembers.length > 0 && (
