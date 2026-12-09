@@ -72,7 +72,7 @@ export const SplashTransition: React.FC<SplashTransitionProps> = ({
   useEffect(() => {
     clearTimers();
 
-    if (isPopupWindow() || isFastTransitionEnabled()) {
+    if (isPopupWindow()) {
       scheduleTimer(() => {
         setVisible(false);
       }, 0);
@@ -130,22 +130,30 @@ export const SplashTransition: React.FC<SplashTransitionProps> = ({
     return clearTimers;
   }, [pathname, clearTimers, scheduleTimer]);
 
+  useEffect(() => {
+    if (!visible) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleDismiss();
+      } else if (e.key === 'Tab') {
+        const skipEl = document.getElementById('poinkita-splash-skip');
+        if (skipEl) {
+          e.preventDefault();
+          skipEl.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visible, handleDismiss]);
+
   if (!visible) return null;
 
   const isRoute = mode === 'route';
 
   return (
     <div
-      role="status"
-      aria-live="polite"
-      aria-label={`Memuat ${appName}`}
       onClick={handleDismiss}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
-          handleDismiss();
-        }
-      }}
-      tabIndex={0}
       className={[
         styles.overlay,
         isRoute ? styles.overlayRoute : styles.overlayReload,
@@ -155,6 +163,10 @@ export const SplashTransition: React.FC<SplashTransitionProps> = ({
         .filter(Boolean)
         .join(' ')}
     >
+      <div role="status" aria-live="polite" className={styles.srOnly}>
+        Memuat {appName}
+      </div>
+
       <div className={[styles.ambientGlow, isRoute ? styles.routeGlow : ''].filter(Boolean).join(' ')} />
 
       <div className={[styles.content, isRoute ? styles.contentRoute : ''].filter(Boolean).join(' ')}>
@@ -185,7 +197,17 @@ export const SplashTransition: React.FC<SplashTransitionProps> = ({
           <CraftedCredit name={creditName} compact={isRoute} />
         </div>
 
-        {!isRoute && <span className={styles.hint}>Ketuk di mana saja untuk melewati</span>}
+        <button
+          id="poinkita-splash-skip"
+          type="button"
+          className={isRoute ? styles.srOnly : styles.hintBtn}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleDismiss();
+          }}
+        >
+          Ketuk di mana saja untuk melewati
+        </button>
       </div>
     </div>
   );

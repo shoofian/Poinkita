@@ -82,18 +82,21 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
                     </button>
                     <Link href="/dashboard" className={styles.mobileLogo}>Poinkita</Link>
                     {syncStatus === 'saving' && (
-                        <span className={styles.mobileSyncPill} title={language === 'id' ? 'Menyimpan...' : 'Saving...'}>
-                            <Loader2 size={13} className="animate-spin" />
+                        <span className={styles.mobileSyncPill} role="status" aria-live="polite">
+                            <Loader2 size={12} className="animate-spin" />
+                            <span>{language === 'id' ? 'Menyimpan' : 'Saving'}</span>
                         </span>
                     )}
                     {syncStatus === 'saved' && (
-                        <span className={`${styles.mobileSyncPill} ${styles.mobileSyncSaved}`} title={language === 'id' ? 'Tersimpan' : 'Saved'}>
-                            <CheckCircle2 size={13} />
+                        <span className={`${styles.mobileSyncPill} ${styles.mobileSyncSaved}`} role="status" aria-live="polite">
+                            <CheckCircle2 size={12} />
+                            <span>{language === 'id' ? 'Tersimpan' : 'Saved'}</span>
                         </span>
                     )}
                     {syncStatus === 'error' && (
-                        <button type="button" onClick={retrySync} className={`${styles.mobileSyncPill} ${styles.mobileSyncError}`} title={language === 'id' ? 'Gagal simpan, ketuk untuk coba lagi' : 'Save failed, tap to retry'}>
-                            <AlertCircle size={13} />
+                        <button type="button" onClick={retrySync} className={`${styles.mobileSyncPill} ${styles.mobileSyncError}`}>
+                            <AlertCircle size={12} />
+                            <span>{language === 'id' ? 'Gagal • Coba' : 'Failed • Retry'}</span>
                         </button>
                     )}
                 </div>
@@ -118,6 +121,21 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
             )}
 
             <main className={styles.main}>
+                {syncStatus === 'error' && (
+                    <div className={`${styles.globalSyncErrorBar} no-print`} role="alert">
+                        <div className={styles.globalSyncErrorText}>
+                            <AlertCircle size={16} />
+                            <span>
+                                {language === 'id'
+                                    ? 'Gagal menyinkronkan perubahan ke server. Periksa koneksi internet sebelum menutup halaman.'
+                                    : 'Failed to sync changes to server. Check your internet connection before leaving.'}
+                            </span>
+                        </div>
+                        <button type="button" className={styles.globalSyncRetryBtn} onClick={retrySync}>
+                            {language === 'id' ? 'Coba Simpan Lagi' : 'Retry Save'}
+                        </button>
+                    </div>
+                )}
                 <div className={styles.mainContent}>
                     {children}
                 </div>

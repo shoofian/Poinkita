@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useId, useRef } from 'react';
 import styles from './ConfirmDialog.module.css';
 
 type DialogVariant = 'warning' | 'danger' | 'info' | 'success';
@@ -43,6 +43,10 @@ interface DialogState {
 
 export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [dialog, setDialog] = useState<DialogState | null>(null);
+    const titleId = useId();
+    const descId = useId();
+    const dialogRef = useRef<HTMLDivElement | null>(null);
+    const previousFocusRef = useRef<HTMLElement | null>(null);
 
     const confirm = useCallback((options: DialogOptions): Promise<boolean> => {
         return new Promise<boolean>((resolve) => {
@@ -56,24 +60,76 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
     }, []);
 
-    const handleConfirm = () => {
-        dialog?.resolve(true);
-        setDialog(null);
-    };
+    const handleConfirm = useCallback(() => {
+        setDialog((curr) => {
+            curr?.resolve(true);
+            return null;
+        });
+    }, []);
 
-    const handleCancel = () => {
-        dialog?.resolve(false);
-        setDialog(null);
-    };
+    const handleCancel = useCallback(() => {
+        setDialog((curr) => {
+            curr?.resolve(false);
+            return null;
+        });
+    }, []);
+
+    const isDialogOpen = !!dialog;
+    const dialogVariant = dialog?.options.variant || 'warning';
+    const dialogType = dialog?.type;
 
     useEffect(() => {
-        if (!dialog) return;
-        const handleEsc = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') handleCancel();
+        if (!isDialogOpen) return;
+
+        previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+        const focusTimer = window.setTimeout(() => {
+            const container = dialogRef.current;
+            if (!container) return;
+            const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
+            if (dialogType === 'confirm' && dialogVariant === 'danger' && buttons.length > 0) {
+                // Default focus on Cancel for destructive dialogs (Error Prevention)
+                buttons[0].focus();
+            } else if (buttons.length > 0) {
+                buttons[buttons.length - 1].focus();
+            } else {
+                container.focus();
+            }
+        }, 10);
+
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                handleCancel();
+                return;
+            }
+            if (e.key === 'Tab' && dialogRef.current) {
+                const buttons = Array.from(
+                    dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+                );
+                if (buttons.length === 0) {
+                    e.preventDefault();
+                    dialogRef.current.focus();
+                    return;
+                }
+                const first = buttons[0];
+                const last = buttons[buttons.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                } else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
         };
-        window.addEventListener('keydown', handleEsc);
-        return () => window.removeEventListener('keydown', handleEsc);
-    });
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.clearTimeout(focusTimer);
+            window.removeEventListener('keydown', handleKeyDown);
+            previousFocusRef.current?.focus?.();
+        };
+    }, [isDialogOpen, dialogType, dialogVariant, handleCancel]);
 
     const variant = dialog?.options.variant || 'warning';
     const iconMap: Record<DialogVariant, string> = {
@@ -96,21 +152,30 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 <div className={styles.overlay} onClick={(e) => {
                     if (e.target === e.currentTarget) handleCancel();
                 }}>
-                    <div className={styles.dialog} role="alertdialog" aria-modal="true">
+                    <div
+                        ref={dialogRef}
+                        className={styles.dialog}
+                        role="alertdialog"
+                        aria-modal="true"
+                        aria-labelledby={titleId}
+                        aria-describedby={descId}
+                        tabIndex={-1}
+                    >
                         <div className={styles.body}>
-                            <div className={`${styles.icon} ${variantClassMap[variant]}`}>
+                            <div className={`${styles.icon} ${variantClassMap[variant]}`} aria-hidden="true">
                                 {iconMap[variant]}
                             </div>
-                            <div className={styles.title}>{dialog.options.title}</div>
-                            <div className={styles.message}>{dialog.options.message}</div>
+                            <div id={titleId} className={styles.title}>{dialog.options.title}</div>
+                            <div id={descId} className={styles.message}>{dialog.options.message}</div>
                         </div>
                         <div className={styles.footer}>
                             {dialog.type === 'confirm' ? (
                                 <>
-                                    <button className={`${styles.btn} ${styles.btnCancel}`} onClick={handleCancel}>
+                                    <button type="button" className={`${styles.btn} ${styles.btnCancel}`} onClick={handleCancel}>
                                         {(dialog.options as DialogOptions).cancelLabel || 'Cancel'}
                                     </button>
                                     <button
+                                        type="button"
                                         className={`${styles.btn} ${variant === 'danger' ? styles.btnDanger : styles.btnConfirm}`}
                                         onClick={handleConfirm}
                                     >
@@ -118,7 +183,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                                     </button>
                                 </>
                             ) : (
-                                <button className={`${styles.btn} ${styles.btnOk}`} onClick={handleConfirm}>
+                                <button type="button" className={`${styles.btn} ${styles.btnOk}`} onClick={handleConfirm}>
                                     {(dialog.options as AlertOptions).okLabel || 'OK'}
                                 </button>
                             )}

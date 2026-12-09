@@ -91,12 +91,15 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    gap: 4px;
+    padding: 3px 8px;
     border-radius: 9999px;
     background: var(--color-primary-light);
     color: var(--color-primary);
+    font-size: 11px;
+    font-weight: 600;
     border: none;
+    white-space: nowrap;
 }
 
 .mobileSyncSaved {
@@ -108,6 +111,41 @@
     background: var(--color-danger-light);
     color: var(--color-danger);
     cursor: pointer;
+}
+
+.globalSyncErrorBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: 10px;
+    background: var(--color-danger-light);
+    border: 1px solid var(--color-danger);
+    color: var(--color-danger);
+    font-size: 0.85rem;
+    font-weight: 500;
+}
+
+.globalSyncErrorText {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.globalSyncRetryBtn {
+    padding: 0.35rem 0.8rem;
+    border-radius: 8px;
+    border: 1px solid var(--color-danger);
+    background: var(--color-surface);
+    color: var(--color-danger);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
 }
 
 .mobileUserBadge {

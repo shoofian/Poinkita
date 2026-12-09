@@ -8,7 +8,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
-import { FaUser, FaSave, FaCheckCircle, FaUserPlus, FaUsersCog, FaEnvelope, FaPhone, FaEdit, FaTrash, FaFileExcel, FaDownload, FaMoon, FaSun, FaFingerprint, FaLock, FaBolt } from 'react-icons/fa';
+import { Save, CheckCircle2, UserPlus, Users, Edit3, Trash2, FileSpreadsheet, Download, Moon, Sun, Fingerprint, Lock, Zap } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { User, UserRole } from '@/lib/store';
 import { useTheme } from '@/lib/context/ThemeContext';
@@ -16,7 +16,7 @@ import { useTheme } from '@/lib/context/ThemeContext';
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
 export default function AccountSettingsPage() {
-    const { currentUser, updateUser, deleteUser, registerUser, registerUsers, users, generateId } = useStore();
+    const { currentUser, updateUser, deleteUser, registerUser, registerUsers, users, generateId, syncStatus } = useStore();
     const { t, language } = useLanguage();
     const { alert, confirm } = useDialog();
     const { theme, toggleTheme } = useTheme();
@@ -44,6 +44,7 @@ export default function AccountSettingsPage() {
 
     // UX Preference: Fast Route Transitions
     const [fastTransition, setFastTransition] = useState(false);
+    const [awaitingSyncType, setAwaitingSyncType] = useState<'profile' | 'password' | null>(null);
 
     // Register State
     const [registerData, setRegisterData] = useState({
@@ -75,14 +76,16 @@ export default function AccountSettingsPage() {
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
     useEffect(() => {
-        if (currentUser) {
+        if (!currentUser) return;
+        const timer = window.setTimeout(() => {
             setProfileData({
                 name: currentUser.name || '',
                 username: currentUser.username || '',
                 email: currentUser.email || '',
                 phone: currentUser.phone || ''
             });
-        }
+        }, 0);
+        return () => window.clearTimeout(timer);
     }, [currentUser]);
 
     useEffect(() => {
@@ -106,6 +109,47 @@ export default function AccountSettingsPage() {
         }
     };
 
+    useEffect(() => {
+        if (!awaitingSyncType) return;
+        if (syncStatus === 'saved') {
+            const doneTimer = window.setTimeout(() => {
+                if (awaitingSyncType === 'profile') {
+                    setIsProfileLoading(false);
+                    setIsProfileSuccess(true);
+                    window.setTimeout(() => setIsProfileSuccess(false), 3000);
+                    alert({ title: t.common.success, message: t.auth.profileUpdated || "Profile updated successfully!", variant: 'success' });
+                } else {
+                    setIsPasswordLoading(false);
+                    setIsPasswordSuccess(true);
+                    setPasswordData({ currentPassword: '', newPassword: '', confirmNewPassword: '' });
+                    window.setTimeout(() => setIsPasswordSuccess(false), 3000);
+                    alert({
+                        title: t.common.success,
+                        message: language === 'id' ? 'Kata sandi berhasil diperbarui!' : 'Password updated successfully!',
+                        variant: 'success'
+                    });
+                }
+                setAwaitingSyncType(null);
+            }, 0);
+            return () => window.clearTimeout(doneTimer);
+        }
+        if (syncStatus === 'error') {
+            const errTimer = window.setTimeout(() => {
+                setIsProfileLoading(false);
+                setIsPasswordLoading(false);
+                setAwaitingSyncType(null);
+                alert({
+                    title: t.common.error,
+                    message: language === 'id'
+                        ? 'Gagal menyinkronkan ke server. Periksa koneksi lalu coba lagi.'
+                        : 'Failed to sync changes to server. Please check your connection and try again.',
+                    variant: 'danger'
+                });
+            }, 0);
+            return () => window.clearTimeout(errTimer);
+        }
+    }, [syncStatus, awaitingSyncType, alert, language, t.auth.profileUpdated, t.common.error, t.common.success]);
+
     const handleSaveProfile = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!currentUser) return;
@@ -115,21 +159,27 @@ export default function AccountSettingsPage() {
             return;
         }
 
+        const hasChanges =
+            profileData.name !== (currentUser.name || '') ||
+            profileData.username !== (currentUser.username || '') ||
+            profileData.email !== (currentUser.email || '') ||
+            profileData.phone !== (currentUser.phone || '');
+
+        if (!hasChanges) {
+            setIsProfileSuccess(true);
+            window.setTimeout(() => setIsProfileSuccess(false), 2500);
+            return;
+        }
+
         setIsProfileLoading(true);
         setIsProfileSuccess(false);
-
-        setTimeout(() => {
-            updateUser(currentUser.id, {
-                name: profileData.name,
-                username: profileData.username,
-                email: profileData.email,
-                phone: profileData.phone
-            });
-            setIsProfileLoading(false);
-            setIsProfileSuccess(true);
-            setTimeout(() => setIsProfileSuccess(false), 3000);
-            alert({ title: t.common.success, message: t.auth.profileUpdated || "Profile updated successfully!", variant: 'success' });
-        }, 500);
+        setAwaitingSyncType('profile');
+        updateUser(currentUser.id, {
+            name: profileData.name,
+            username: profileData.username,
+            email: profileData.email,
+            phone: profileData.phone
+        });
     };
 
     const handleChangePassword = async (e: React.FormEvent) => {
@@ -159,21 +209,19 @@ export default function AccountSettingsPage() {
             return;
         }
 
+        if (passwordData.newPassword === currentUser.password) {
+            alert({
+                title: t.common.error,
+                message: language === 'id' ? 'Kata sandi baru sama dengan kata sandi saat ini.' : 'New password must be different from current password.',
+                variant: 'warning'
+            });
+            return;
+        }
+
         setIsPasswordLoading(true);
         setIsPasswordSuccess(false);
-
-        setTimeout(() => {
-            updateUser(currentUser.id, { password: passwordData.newPassword });
-            setIsPasswordLoading(false);
-            setIsPasswordSuccess(true);
-            setPasswordData({ currentPassword: '', newPassword: '', confirmNewPassword: '' });
-            setTimeout(() => setIsPasswordSuccess(false), 3000);
-            alert({
-                title: t.common.success,
-                message: language === 'id' ? 'Kata sandi berhasil diperbarui!' : 'Password updated successfully!',
-                variant: 'success'
-            });
-        }, 500);
+        setAwaitingSyncType('password');
+        updateUser(currentUser.id, { password: passwordData.newPassword });
     };
 
     const handleRegister = (e: React.FormEvent) => {
@@ -318,7 +366,7 @@ export default function AccountSettingsPage() {
         setEditUserData({
             name: user.name || '',
             username: user.username || '',
-            password: user.password || '',
+            password: '',
             email: user.email || '',
             phone: user.phone || ''
         });
@@ -331,7 +379,16 @@ export default function AccountSettingsPage() {
             alert({ title: "Error", message: t.auth.usernameInvalid, variant: 'danger' });
             return;
         }
-        updateUser(editingUser.id, editUserData);
+        const updates: Partial<User> = {
+            name: editUserData.name,
+            username: editUserData.username,
+            email: editUserData.email,
+            phone: editUserData.phone,
+        };
+        if (editUserData.password.trim().length > 0) {
+            updates.password = editUserData.password;
+        }
+        updateUser(editingUser.id, updates);
         setIsEditModalOpen(false);
         setEditingUser(null);
         alert({ title: "Success", message: t.auth.editUserSuccess, variant: 'success' });
@@ -421,7 +478,7 @@ export default function AccountSettingsPage() {
                     justifyContent: 'center',
                     fontSize: '1.25rem'
                 }}>
-                    <FaUsersCog />
+                    <Users size={20} />
                 </div>
                 <h1 style={{ fontSize: '1.5rem', fontWeight: 'bold' }}>{t.sidebar.accountSettings || 'Account Settings'}</h1>
             </div>
@@ -531,7 +588,7 @@ export default function AccountSettingsPage() {
                                     variant="secondary"
                                     style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                                 >
-                                    {theme === 'light' ? <FaMoon /> : <FaSun />}
+                                    {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
                                     {theme === 'light' ? (t.auth.enableDarkMode || "Enable Dark Mode") : (t.auth.enableLightMode || "Enable Light Mode")}
                                 </Button>
                             </div>
@@ -553,7 +610,7 @@ export default function AccountSettingsPage() {
                                     variant={fastTransition ? 'primary' : 'secondary'}
                                     style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                                 >
-                                    <FaBolt />
+                                    <Zap size={16} />
                                     {fastTransition
                                         ? (language === 'id' ? 'Aktif (Tanpa Jeda)' : 'Enabled (Instant)')
                                         : (language === 'id' ? 'Normal (Seimbang)' : 'Normal (Balanced)')}
@@ -564,7 +621,7 @@ export default function AccountSettingsPage() {
                             <div style={{ borderTop: '1px solid var(--color-border)', margin: '0.5rem 0', paddingTop: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                                 <div>
                                     <h4 className="font-semibold text-lg" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                        <FaFingerprint /> {t.auth.biometricLogin}
+                                        <Fingerprint size={18} /> {t.auth.biometricLogin}
                                     </h4>
                                     <p className="text-sm text-gray-500">{t.auth.biometricDesc}</p>
                                 </div>
@@ -574,7 +631,7 @@ export default function AccountSettingsPage() {
                                     variant={currentUser?.biometricEnabled ? "secondary" : "primary"}
                                     style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                                 >
-                                    {currentUser?.biometricEnabled ? <FaCheckCircle /> : <FaFingerprint />}
+                                    {currentUser?.biometricEnabled ? <CheckCircle2 size={16} /> : <Fingerprint size={16} />}
                                     {currentUser?.biometricEnabled ? t.auth.biometricSuccess.split(' ')[0] : t.auth.enableBiometric}
                                 </Button>
                             </div>
@@ -583,11 +640,11 @@ export default function AccountSettingsPage() {
                         <CardFooter style={{ justifyContent: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
                             {isProfileSuccess && (
                                 <span style={{ color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
-                                    <FaCheckCircle /> {language === 'id' ? 'Tersimpan!' : 'Saved!'}
+                                    <CheckCircle2 size={16} /> {language === 'id' ? 'Tersimpan!' : 'Saved!'}
                                 </span>
                             )}
                             <Button type="submit" isLoading={isProfileLoading} className="flex items-center gap-2">
-                                <FaSave /> {t.common.save}
+                                <Save size={16} /> {t.common.save}
                             </Button>
                         </CardFooter>
                     </form>
@@ -596,7 +653,7 @@ export default function AccountSettingsPage() {
                 <Card style={{ marginTop: '1.25rem' }}>
                     <CardHeader>
                         <CardTitle style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            <FaLock /> {language === 'id' ? 'Keamanan & Ubah Kata Sandi' : 'Security & Change Password'}
+                            <Lock size={18} /> {language === 'id' ? 'Keamanan & Ubah Kata Sandi' : 'Security & Change Password'}
                         </CardTitle>
                         <CardDescription>
                             {language === 'id'
@@ -636,11 +693,11 @@ export default function AccountSettingsPage() {
                         <CardFooter style={{ justifyContent: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
                             {isPasswordSuccess && (
                                 <span style={{ color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
-                                    <FaCheckCircle /> {language === 'id' ? 'Kata sandi diperbarui!' : 'Password updated!'}
+                                    <CheckCircle2 size={16} /> {language === 'id' ? 'Kata sandi diperbarui!' : 'Password updated!'}
                                 </span>
                             )}
                             <Button type="submit" variant="secondary" isLoading={isPasswordLoading} className="flex items-center gap-2">
-                                <FaLock /> {language === 'id' ? 'Perbarui Kata Sandi' : 'Update Password'}
+                                <Lock size={16} /> {language === 'id' ? 'Perbarui Kata Sandi' : 'Update Password'}
                             </Button>
                         </CardFooter>
                     </form>
@@ -737,7 +794,7 @@ export default function AccountSettingsPage() {
                         <CardFooter style={{ justifyContent: 'space-between', borderTop: '1px solid var(--color-border)', paddingTop: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
                             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                                 <Button type="button" variant="secondary" onClick={downloadUserTemplate} className="flex items-center gap-2">
-                                    <FaDownload /> {t.auth.importUserTemplate}
+                                    <Download size={15} /> {t.auth.importUserTemplate}
                                 </Button>
                                 <label style={{ display: 'inline-block' }}>
                                     <input
@@ -761,13 +818,13 @@ export default function AccountSettingsPage() {
                                         height: '100%',
                                         boxSizing: 'border-box'
                                     }}>
-                                        <FaFileExcel style={{ color: '#107c10' }} />
+                                        <FileSpreadsheet size={16} style={{ color: '#107c10' }} />
                                         {t.common.importExcel}
                                     </div>
                                 </label>
                             </div>
                             <Button type="submit" isLoading={isRegisterLoading} className="flex items-center gap-2">
-                                <FaUserPlus /> {t.auth.createAccount}
+                                <UserPlus size={16} /> {t.auth.createAccount}
                             </Button>
                         </CardFooter>
                     </form>
@@ -813,11 +870,11 @@ export default function AccountSettingsPage() {
                                             </td>
                                             <td style={{ padding: '0.75rem 1rem' }}>
                                                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                                    <Button variant="ghost" onClick={() => handleOpenEdit(user)} style={{ padding: '0.25rem' }}>
-                                                        <FaEdit />
+                                                    <Button variant="ghost" onClick={() => handleOpenEdit(user)} style={{ padding: '0.25rem' }} aria-label={`Edit ${user.name}`}>
+                                                        <Edit3 size={15} />
                                                     </Button>
-                                                    <Button variant="ghost" onClick={() => handleDeleteUser(user)} style={{ padding: '0.25rem', color: 'var(--color-danger)' }}>
-                                                        <FaTrash />
+                                                    <Button variant="ghost" onClick={() => handleDeleteUser(user)} style={{ padding: '0.25rem', color: 'var(--color-danger)' }} aria-label={`Hapus ${user.name}`}>
+                                                        <Trash2 size={15} />
                                                     </Button>
                                                 </div>
                                             </td>
@@ -868,8 +925,9 @@ export default function AccountSettingsPage() {
                         />
                     </div>
                     <Input
-                        label={t.auth.password}
+                        label={language === 'id' ? 'Kata Sandi Baru (Opsional)' : 'New Password (Optional)'}
                         type="password"
+                        placeholder={language === 'id' ? 'Kosongkan jika tidak mengubah sandi' : 'Leave blank to keep current password'}
                         value={editUserData.password}
                         onChange={(e) => setEditUserData({ ...editUserData, password: e.target.value })}
                     />

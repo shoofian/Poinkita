@@ -96,7 +96,7 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
                         aria-labelledby={titleId}
                         tabIndex={-1}
                         className={styles.modal}
-                        style={{ maxWidth: (typeof window !== 'undefined' && window.innerWidth > 640) ? (maxWidth || undefined) : undefined }}
+                        style={maxWidth ? ({ '--modal-max-width': maxWidth } as React.CSSProperties) : undefined}
                         initial={{ opacity: 0, scale: 0.95, y: 20 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
                         exit={{ opacity: 0, scale: 0.95, y: 20 }}

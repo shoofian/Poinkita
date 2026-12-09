@@ -7,16 +7,13 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { useDialog } from '@/components/ui/ConfirmDialog';
 import {
-    FaHistory,
-    FaCheck,
-    FaTimes,
-    FaGavel,
-    FaUser,
-    FaClock,
-    FaSearch,
-    FaFilter,
-    FaShieldAlt
-} from 'react-icons/fa';
+    Check,
+    X,
+    Gavel,
+    Clock,
+    Search,
+    ShieldCheck,
+} from 'lucide-react';
 import styles from './page.module.css';
 
 export default function AppealsPage() {
@@ -77,7 +74,7 @@ export default function AppealsPage() {
         <div className={styles.page}>
             <header className={styles.header}>
                 <div className={styles.headerTitle}>
-                    <FaGavel className={styles.headerIcon} />
+                    <Gavel className={styles.headerIcon} size={22} />
                     <div>
                         <h1>{t.transactions.appeals}</h1>
                         <p>{t.sidebar.appealsManagement}</p>
@@ -87,7 +84,7 @@ export default function AppealsPage() {
 
             <div className={styles.controls}>
                 <div className={styles.searchBox}>
-                    <FaSearch />
+                    <Search size={16} />
                     <input
                         type="text"
                         placeholder={t.sidebar.searchMemberPlaceholder}
@@ -152,21 +149,27 @@ export default function AppealsPage() {
 
                                 <div className={styles.appealContent}>
                                     <div className={styles.infoRow}>
-                                        <FaClock />
+                                        <Clock size={14} />
                                         <span>{new Date(appeal.timestamp).toLocaleString()}</span>
                                     </div>
                                     <div className={styles.reasonBox}>
-                                        <p>"{appeal.reason}"</p>
+                                        <p>&ldquo;{appeal.reason}&rdquo;</p>
                                     </div>
 
                                     {appeal.evidence && (
                                         <div className={styles.evidencePreview}>
-                                            <img
-                                                src={appeal.evidence}
-                                                alt="Bukti Banding"
-                                                className={styles.evidenceThumb}
+                                            <button
+                                                type="button"
                                                 onClick={() => setSelectedAppeal(appeal)}
-                                            />
+                                                aria-label={language === 'id' ? `Lihat bukti banding ${member?.name || ''}` : `View appeal evidence ${member?.name || ''}`}
+                                                style={{ padding: 0, border: 'none', background: 'none', cursor: 'pointer', display: 'inline-block' }}
+                                            >
+                                                <img
+                                                    src={appeal.evidence}
+                                                    alt="Bukti Banding"
+                                                    className={styles.evidenceThumb}
+                                                />
+                                            </button>
                                         </div>
                                     )}
 
@@ -190,14 +193,14 @@ export default function AppealsPage() {
                                             className={styles.actionBtn}
                                             onClick={() => handleAction(appeal.id, 'REJECTED')}
                                         >
-                                            <FaTimes /> {t.transactions.rejected}
+                                            <X size={15} /> {t.transactions.rejected}
                                         </Button>
                                         <Button
                                             variant="primary"
                                             className={styles.actionBtn}
                                             onClick={() => handleAction(appeal.id, 'APPROVED')}
                                         >
-                                            <FaCheck /> {t.transactions.approved}
+                                            <Check size={15} /> {t.transactions.approved}
                                         </Button>
                                     </div>
                                 )}
@@ -206,7 +209,7 @@ export default function AppealsPage() {
                     })
                 ) : (
                     <div className={styles.emptyState}>
-                        <FaShieldAlt size={48} />
+                        <ShieldCheck size={48} />
                         <p>{t.sidebar.noAppealsFound}</p>
                     </div>
                 )}

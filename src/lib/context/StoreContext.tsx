@@ -346,6 +346,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     }, [members, rules, warningRules, transactions, auditLogs, archives, users, appeals, attendanceSettingsList, currentUser, isLoaded, syncStoreToServer]);
 
+    // Warn before closing/reloading tab while unsaved changes are pending or failed
+    useEffect(() => {
+        if (syncStatus !== 'saving' && syncStatus !== 'error') return;
+        const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, [syncStatus]);
+
     const generateId = (prefix: 'USR' | 'MEM' | 'RUL' | 'TX' | 'ACT' | 'ARC' | 'WRN' | 'APL', type?: 'ACH' | 'VIO'): string => {
         const date = new Date();
         const yyyymmdd = date.getFullYear().toString() +

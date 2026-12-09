@@ -37,6 +37,7 @@ import {
     Edit3,
     Trash2,
     Save,
+    X,
 } from 'lucide-react';
 import styles from './page.module.css';
 
@@ -180,7 +181,8 @@ export default function FaceAttendancePage() {
     const [quickUndo, setQuickUndo] = useState<{
         recordId: string;
         memberName: string;
-        newStatus: AttendanceStatus;
+        date: string;
+        actionLabel: string;
         previousRecord: AttendanceRecord | null;
     } | null>(null);
     const quickUndoTimerRef = useRef<number | null>(null);
@@ -1410,13 +1412,14 @@ export default function FaceAttendancePage() {
         setQuickUndo({
             recordId,
             memberName: member.name,
-            newStatus: status,
+            date: dailyDate,
+            actionLabel: `diubah ke ${status}`,
             previousRecord: existing ? { ...existing } : null,
         });
         quickUndoTimerRef.current = window.setTimeout(() => {
             setQuickUndo(null);
             quickUndoTimerRef.current = null;
-        }, 5000);
+        }, 8000);
     };
 
     const handleUndoQuickStatus = () => {
@@ -1429,6 +1432,14 @@ export default function FaceAttendancePage() {
             upsertAttendanceRecord(quickUndo.previousRecord);
         } else {
             deleteAttendanceRecord(quickUndo.recordId);
+        }
+        setQuickUndo(null);
+    };
+
+    const handleDismissUndo = () => {
+        if (quickUndoTimerRef.current !== null) {
+            window.clearTimeout(quickUndoTimerRef.current);
+            quickUndoTimerRef.current = null;
         }
         setQuickUndo(null);
     };
@@ -1490,6 +1501,7 @@ export default function FaceAttendancePage() {
 
     const handleDeleteDailyRecord = async (recordId: string, memberName: string) => {
         if (!isAdmin) return;
+        const existing = attendanceRecords.find((r) => r.id === recordId);
         const ok = await confirm({
             title: 'Hapus Catatan Presensi',
             message: `Hapus catatan presensi ${memberName} pada tanggal ${dailyDate}?`,
@@ -1500,6 +1512,22 @@ export default function FaceAttendancePage() {
         if (ok) {
             deleteAttendanceRecord(recordId);
             setEditingMember(null);
+            if (existing) {
+                if (quickUndoTimerRef.current !== null) {
+                    window.clearTimeout(quickUndoTimerRef.current);
+                }
+                setQuickUndo({
+                    recordId,
+                    memberName,
+                    date: existing.date || dailyDate,
+                    actionLabel: 'dihapus',
+                    previousRecord: { ...existing },
+                });
+                quickUndoTimerRef.current = window.setTimeout(() => {
+                    setQuickUndo(null);
+                    quickUndoTimerRef.current = null;
+                }, 8000);
+            }
         }
     };
 
@@ -2092,11 +2120,31 @@ export default function FaceAttendancePage() {
                                 }}
                             >
                                 <span>
-                                    Status <strong>{quickUndo.memberName}</strong> diubah ke <strong>{quickUndo.newStatus}</strong>.
+                                    Catatan <strong>{quickUndo.memberName}</strong> ({quickUndo.date}) {quickUndo.actionLabel}.
                                 </span>
-                                <Button type="button" variant="secondary" size="sm" onClick={handleUndoQuickStatus}>
-                                    <RefreshCw size={13} /> Batalkan (Undo)
-                                </Button>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                    <Button type="button" variant="secondary" size="sm" onClick={handleUndoQuickStatus}>
+                                        <RefreshCw size={13} /> Batalkan (Undo)
+                                    </Button>
+                                    <button
+                                        type="button"
+                                        onClick={handleDismissUndo}
+                                        aria-label="Tutup notifikasi undo"
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            padding: '0.3rem',
+                                            borderRadius: '6px',
+                                            border: '1px solid var(--color-border)',
+                                            background: 'var(--color-surface)',
+                                            color: 'var(--color-text-muted)',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
                             </div>
                         )}
 
